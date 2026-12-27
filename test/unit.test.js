@@ -1,0 +1,49 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { parseNotice, decodePart } from '../js/gmail.js';
+import { classify, paysBill } from '../js/classify.js';
+import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
+
+const card = (type, amount, date = 'Dic 23, 2026, 10:43') =>
+  `Comercio:\n\t TIENDA EJEMPLO \n Ciudad y país: San José, Costa Rica Fecha: ${date} MASTER: ************0000 Autorización: 1 Referencia: 2 Tipo de Transacción: ${type} Monto: ${amount}  ¿Tiene dudas?`;
+
+test('compra con tarjeta', () => {
+  assert.deepEqual(parseNotice(card('COMPRA', 'CRC 36,550.00')), { d: '2026-12-23', m: 'TIENDA EJEMPLO', a: 36550, cur: 'CRC', src: 'tarjeta' });
+  assert.equal(parseNotice(card('COMPRA', 'USD 14.51', 'Set 4, 2026, 08:00')).d, '2026-09-04');
+});
+test('reversión resta', () => assert.equal(parseNotice(card('REVERSION', 'CRC 1,000.00')).a, -1000));
+test('moneda desconocida no se registra', () => assert.equal(parseNotice(card('COMPRA', 'EUR 10.00')), null));
+
+const sinpe = concept => `BAC le comunica que realizó una transferencia SINPE Móvil desde su cuenta: CR00 al teléfono 8******0 por un monto de 5,500.00 Colones con el número de referencia 1 por concepto de  ${concept}, la cual se aplicó  correctamente el 26/12/2026 a las 13:23.`;
+test('SINPE Móvil', () => {
+  assert.deepEqual(parseNotice(sinpe('Sin Descripcion')), { d: '2026-12-26', m: 'SINPE Móvil', a: 5500, cur: 'CRC', src: 'sinpe' });
+  assert.equal(parseNotice(sinpe('corte_de_pelo')).m, 'SINPE Móvil: corte de pelo');
+});
+test('otros correos se ignoran', () => assert.equal(parseNotice('Su estado de cuenta está listo 01/12/2026'), null));
+
+test('decodifica UTF-8 y latin1', () => {
+  const part = (buf, charset) => ({ headers: [{ name: 'Content-Type', value: `text/html; charset=${charset}` }], body: { data: buf.toString('base64url') } });
+  assert.equal(decodePart(part(Buffer.from('país ₡'), 'UTF-8')), 'país ₡');
+  assert.equal(decodePart(part(Buffer.from('país', 'latin1'), 'iso-8859-1')), 'país');
+});
+
+test('clasificación', () => {
+  const bills = [{ id: 'x', match: 'INTERNET' }, { id: 'y', near: [{ cur: 'USD', amt: 100 }] }];
+  const tx = (m, o = {}) => ({ m, a: 1, cur: 'CRC', src: 'tarjeta', ...o });
+  assert.equal(classify(tx('INTERNET SA'), bills, {}), 'fijo');
+  assert.equal(classify(tx('INTERNET SA'), bills, { 'INTERNET SA': 'personal' }), 'personal');
+  assert.equal(classify(tx('POLLO RICO'), bills, {}), 'comida');
+  assert.equal(classify(tx('SINPE Móvil', { src: 'sinpe' }), bills, {}), 'sinpe');
+  assert.equal(classify(tx('ALGO RARO'), bills, {}), 'otros');
+  assert.ok(paysBill(bills[1], tx('T', { src: 'sinpe', cur: 'USD', a: 101.5 })));
+  assert.ok(!paysBill(bills[1], tx('T', { src: 'sinpe', cur: 'USD', a: 103 })));
+});
+
+test('tasas', () => {
+  const xml = '<countries><country><name>Panama</name><buyRateUSD>1.0</buyRateUSD><saleRateUSD>1.0</saleRateUSD></country><country>\n<name>Costa Rica</name><buyRateUSD>442.000000</buyRateUSD><saleRateUSD>456.000000</saleRateUSD></country></countries>';
+  assert.deepEqual(parseBac(xml), { buy: 442, sell: 456 });
+  assert.deepEqual(parseDavibank('Tipo de cambio Compra: ₡437,00 Venta: ₡455,00'), { buy: 437, sell: 455 });
+  assert.deepEqual(parseBancoNacional('{"result":{"tipoCompraDolares":440,"tipoVentaDolares":454}}'), { buy: 440, sell: 454 });
+  assert.equal(validRate(456, 442), null);
+  assert.equal(validRate(undefined, 5), null);
+});

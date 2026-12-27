@@ -1,0 +1,453 @@
+import {
+  configured, onUser, askAccess, hasAccess, logout, googleGet, openStore, GoogleError, GMAIL, SHEETS,
+} from './firebase.js';
+import { MONTHS, ymd, today, num, esc, colones, rate, dollars } from './format.js';
+import { classify, paysBill, ruleKey } from './classify.js';
+import { readNotices } from './gmail.js';
+import { readBanks, readSheet, parseBancoNacional } from './rates.js';
+
+const $ = id => document.getElementById(id);
+const EXTRA = [{ id: 'fijo', name: 'Pago fijo' }, { id: 'ignorar', name: 'No contar' }];
+const TABS = ['hoy', 'gastos', 'fijos', 'cambio', 'reportes', 'plan'];
+
+let store, cfg, fx;
+let bills = [], paid = {}, rules = {}, txs = new Map();
+let month = today().slice(0, 7);
+let syncing = false, importing = false, started = false, fxSide = 'usd', monthNeed = 0, csv = '';
+const ready = new Set(); // documentos ya confirmados por el servidor
+
+const setText = (id, text) => { $(id).textContent = text; };
+const inColones = t => (t.cur === 'USD' ? t.a * (t.fx || cfg.fx) : t.a);
+const sum = (list, fn) => list.reduce((s, x) => s + fn(x), 0);
+const clamp = p => Math.max(0, Math.min(100, p || 0));
+const isVariable = t => t.cat !== 'fijo' && t.cat !== 'ignorar';
+const monthName = m => `${MONTHS[+m.slice(5) - 1]} ${m.slice(0, 4)}`;
+
+/* ---------- Cálculos ---------- */
+const activeBills = m => bills.filter(b => (!b.from || b.from <= m) && (!b.until || b.until >= m));
+const monthTxs = m => [...txs].map(([id, t]) => ({ id, ...t })).filter(t => t.d.slice(0, 7) === m).sort((a, b) => b.d.localeCompare(a.d));
+const paymentsOf = (bill, list) => list.filter(t => t.a > 0 && t.cat === 'fijo' && (t.bill ? t.bill === bill.id : paysBill(bill, t)));
+const isPaid = (bill, list, m) => paid[m]?.[bill.id] ?? paymentsOf(bill, list).length > 0;
+// Con varios montos posibles una transferencia puede cubrir dos fijos, así que se usa el monto previsto.
+const realAmount = (bill, list) => (bill.near?.length > 1 ? 0 : sum(paymentsOf(bill, list), inColones));
+
+/* ---------- Vistas ---------- */
+const bar = (pct, over) => `<div class="bar"><i class="${over ? 'over' : ''}" style="width:${clamp(pct)}%"></i></div>`;
+const barRow = (name, value, pct, over) =>
+  `<div class="item"><div class="line"><b>${name}</b><span class="num${over ? ' bad' : ''}">${value}</span></div>${bar(pct, over)}</div>`;
+const options = (list, value) => list.map(c => `<option value="${esc(c.id)}"${c.id === value ? ' selected' : ''}>${esc(c.name)}</option>`).join('');
+
+// Reemplaza el contenido sin interrumpir a quien está escribiendo ni perder el foco.
+function put(id, html) {
+  const box = $(id), active = document.activeElement;
+  const inside = box.contains(active);
+  if (inside && active.matches('input:not([type=checkbox]), select')) {
+    active.addEventListener('blur', () => setTimeout(render), { once: true });
+    return;
+  }
+  const focusId = inside && active.id;
+  box.innerHTML = html;
+  if (focusId) $(focusId)?.focus();
+}
+
+function render() {
+  if (!cfg) return;
+  const [year, mon] = month.split('-').map(Number);
+  setText('month', monthName(month));
+  const list = monthTxs(month), cats = cfg.cats, active = activeBills(month).sort((a, b) => a.day - b.day);
+  const budget = sum(cats, c => c.budget), spent = sum(list.filter(isVariable), inColones), left = budget - spent;
+  const due = active.filter(b => !isPaid(b, list, month)), dueTotal = sum(due, b => b.amt);
+  const billsTotal = sum(active, b => b.amt);
+  monthNeed = dueTotal + Math.max(0, left);
+
+  const now = new Date(), current = ymd(now).slice(0, 7), daysLeft = new Date(year, mon, 0).getDate() - now.getDate() + 1;
+  setText('label', left < 0 ? 'Te pasaste del presupuesto variable por' : month < current ? 'Te sobró del presupuesto variable' : 'Te queda para gastar este mes');
+  setText('big', colones(Math.abs(left)));
+  $('big').classList.toggle('over', left < 0);
+  setText('detail', month === current
+    ? (left > 0 ? `Son ${colones(left / daysLeft)} por día durante ${daysLeft} ${daysLeft === 1 ? 'día' : 'días'}. ` : '') + `Llevas ${colones(spent)} de ${colones(budget)}.`
+    : `Gastaste ${colones(spent)} de ${colones(budget)}.`);
+  $('progress').style.width = clamp(budget ? spent / budget * 100 : 0) + '%';
+
+  renderToday(cats, list, due, dueTotal);
+  renderExpenses(cats, list, active, mon);
+  renderBills(active, list, billsTotal, dueTotal);
+  renderRates();
+  renderReport(cats, list);
+  renderPlan(cats, billsTotal, budget);
+}
+
+function renderToday(cats, list, due, dueTotal) {
+  const spent = {};
+  for (const t of list) spent[t.cat] = (spent[t.cat] || 0) + inColones(t);
+  const rows = cats.map(c => {
+    const v = spent[c.id] || 0, pct = c.budget ? v / c.budget * 100 : v > 0 ? 101 : 0;
+    return barRow(esc(c.name), `${colones(v)} <span class="muted">de ${colones(c.budget)}</span>`, pct, pct > 100);
+  }).join('');
+  put('s-hoy', `<h2>Gastos variables</h2>${rows}`
+    + (spent.sinpe > 0 ? `<div class="note">Tienes ${colones(spent.sinpe)} en SINPE sin clasificar. <a href="#gastos">Indica en qué se fue</a>.</div>` : '')
+    + '<h2>Pagos fijos pendientes</h2>'
+    + (due.length
+      ? due.map(b => `<div class="item line"><span><b>${esc(b.name)}</b> <span class="muted">día ${+b.day}</span></span><span class="num">${colones(b.amt)}</span></div>`).join('')
+        + `<p class="num"><b>Total pendiente: ${colones(dueTotal)}</b></p>`
+      : '<p>Ya pagaste todo este mes.</p>'));
+}
+
+function renderExpenses(cats, list, active, mon) {
+  if (!$('cashCat').options.length) $('cashCat').innerHTML = options(cats, 'personal');
+  const billOptions = active.map(b => ({ id: `fijo:${b.id}`, name: b.name }));
+  let day = '';
+  put('list', '<h2>Gastos del mes</h2>' + (list.length ? '' : '<p>Todavía no hay gastos en este mes.</p>') + list.map(t => {
+    const id = esc(t.id), value = t.cat === 'fijo' && t.bill ? `fijo:${t.bill}` : t.cat;
+    const heading = t.d === day ? '' : `<p class="muted day">${+t.d.slice(8)} de ${MONTHS[mon - 1]}</p>`;
+    day = t.d;
+    return `${heading}<div class="item tx"><b>${esc(t.m)}</b><span class="num">${colones(inColones(t))}</span>
+      <select id="c-${id}" data-tx="${id}" aria-label="Categoría de ${esc(t.m)}">${options([...cats, ...EXTRA], value)}<optgroup label="Pagos fijos">${options(billOptions, value)}</optgroup></select>
+      ${t.src === 'manual' ? `<button data-delete="${id}">Borrar</button>` : ''}</div>`;
+  }).join(''));
+}
+
+function renderBills(active, list, total, dueTotal) {
+  put('s-fijos', `<h2>${colones(total - dueTotal)} pagados de ${colones(total)}</h2>
+    <p class="muted">Se marcan solos los que llegan por correo. Marca a mano los demás.</p>` + active.map(b => {
+    const id = esc(b.id), real = realAmount(b, list);
+    return `<div class="item line"><label class="check"><input type="checkbox" id="p-${id}" data-paid="${id}"${isPaid(b, list, month) ? ' checked' : ''}>
+      <span><b>${esc(b.name)}</b><br><span class="muted">día ${+b.day}${b.until ? `, hasta ${MONTHS[+b.until.slice(5) - 1]}` : ''}${real && Math.abs(real - b.amt) > b.amt * 0.05 ? `, real ${colones(real)}` : ''}</span></span></label>
+      <input class="amount" id="a-${id}" data-bill="${id}" inputmode="decimal" aria-label="Monto de ${esc(b.name)}" value="${Math.round(b.amt)}"></div>`;
+  }).join(''));
+}
+
+function renderPlan(cats, billsTotal, budget) {
+  const income = cfg.income * cfg.fx, savings = sum(cfg.prov, p => p.amt), free = income - billsTotal - budget - savings;
+  const share = (name, v) => barRow(name, `${colones(v)} <span class="muted">${Math.round(v / income * 100)}%</span>`, v / income * 100);
+  const field = (kind, x, value) => `<div class="item line"><b>${esc(x.name)}</b><input class="amount" id="${kind}-${esc(x.id)}" data-${kind}="${esc(x.id)}" inputmode="decimal" aria-label="${esc(x.name)}" value="${Math.round(value)}"></div>`;
+  const bank = fx?.banks.find(b => b.id === cfg.fxBank);
+  put('plan', `<h2>A dónde va tu ingreso</h2>${share('Pagos fijos', billsTotal)}${share('Gastos variables', budget)}${share('Ahorro y pagos anuales', savings)}
+    <div class="note">${free < 0 ? `<b class="bad">El plan se pasa por ${colones(-free)}.</b> Baja algún monto para que cierre.` : `Quedan <b>${colones(free)}</b> sin asignar.`}</div>
+    <div class="grid"><label>Ingreso neto en dólares<input id="income" data-cfg="income" inputmode="decimal" value="${+cfg.income}"></label>
+    <label>Tipo de cambio${bank ? ` (${esc(bank.name)})` : ''}<input id="fxRate" data-cfg="fx" inputmode="decimal" value="${+cfg.fx}"></label></div>
+    <h2>Presupuesto variable</h2>${cats.map(c => field('cat', c, c.budget)).join('')}
+    <h2>Ahorro y pagos anuales</h2>${cfg.prov.map(p => field('prov', p, p.amt)).join('')}`);
+}
+
+function renderReport(cats, list) {
+  const now = today().slice(0, 7), first = cfg.start.slice(0, 7), income = cfg.income * cfg.fx;
+  const months = [...new Set([...[...txs.values()].map(t => t.d.slice(0, 7)).filter(m => m >= first), now])].sort().slice(-12);
+  const totals = m => {
+    const l = monthTxs(m);
+    return { m, variable: sum(l.filter(isVariable), inColones), fixed: sum(activeBills(m).filter(b => isPaid(b, l, m)), b => realAmount(b, l) || b.amt) };
+  };
+  const all = months.map(totals), me = totals(month), left = income - me.variable - me.fixed;
+  const max = Math.max(income, ...all.map(t => t.variable + t.fixed));
+
+  const merchants = {};
+  for (const t of list.filter(isVariable)) merchants[t.m] = (merchants[t.m] || 0) + inColones(t);
+  const top = Object.entries(merchants).filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 7);
+
+  put('s-reportes', `<h2>${left < 0 ? `En ${monthName(month)} gastaste ${colones(-left)} más de lo que ganaste` : `En ${monthName(month)} ${month === now ? 'llevas' : 'quedaron'} ${colones(left)} sin gastar`}</h2>
+    <p class="muted">Con un ingreso de ${colones(income)}. Cuenta los pagos fijos ya marcados y los gastos variables.</p>
+    ${barRow('Pagos fijos hechos', colones(me.fixed), me.fixed / income * 100)}${barRow('Gastos variables', colones(me.variable), me.variable / income * 100)}
+    <h2>Donde más gastaste</h2>${top.map(([n, v]) => barRow(esc(n), colones(v), v / top[0][1] * 100)).join('') || '<p>Todavía no hay gastos en este mes.</p>'}
+    <h2>Gasto total por mes</h2>${all.map(t => barRow(monthName(t.m), colones(t.variable + t.fixed), (t.variable + t.fixed) / max * 100, t.variable + t.fixed > income)).join('')}
+    <p><button id="copy">Copiar los gastos del mes para una hoja</button> <span id="copyStatus" class="muted" role="status"></span></p>`);
+
+  // El apóstrofo evita que la hoja interprete el texto como una fórmula.
+  const cell = x => { const s = String(x).replace(/[\t\r\n]/g, ' '); return /^[=+@-]/.test(s) ? `'${s}` : s; };
+  const catName = t => [...cats, ...EXTRA].find(c => c.id === t.cat)?.name || t.cat;
+  csv = ['Fecha\tDescripción\tCategoría\tColones', ...list.slice().reverse().map(t => [t.d, cell(t.m), cell(catName(t)), Math.round(inColones(t))].join('\t'))].join('\n');
+}
+
+/* ---------- Cambio de divisas ----------
+   Compra es lo que el banco paga por tu dólar; venta es lo que te cobra. */
+const SOURCE = { banco: 'del banco', hoja: 'de tu hoja', mano: 'a mano' };
+
+function renderRates() {
+  const banks = fx?.banks || [];
+  if (!banks.length) { put('rates', '<p>Todavía no hay tasas guardadas.</p>'); return; }
+  const bestBuy = Math.max(...banks.map(b => b.buy)), bestSell = Math.min(...banks.map(b => b.sell));
+  const average = (Math.min(...banks.map(b => b.buy)) + Math.max(...banks.map(b => b.sell))) / 2;
+  const cell = (b, key, best) => `<td><input class="amount rate${best ? ' best' : ''}" id="r-${esc(b.id)}-${key}" data-rate="${esc(b.id)}.${key}" inputmode="decimal" aria-label="${esc(b.name)}, ${key === 'buy' ? 'compra' : 'venta'}${best ? ', mejor tasa' : ''}" value="${+b[key]}"></td>`;
+  put('rates', `<h2>Tasas por banco</h2><p class="muted">Compra es lo que el banco te paga por un dólar. Venta es lo que te cobra. La mejor de cada columna va resaltada.</p>
+    <table><tr><th>Banco</th><th>Compra</th><th>Venta</th></tr>${banks.map(b => `<tr><td><b>${esc(b.name)}</b><br>
+      <span class="muted${b.at < today() ? ' bad' : ''}">${SOURCE[b.src] ? SOURCE[b.src] + ', ' : ''}${+b.at.slice(8)} de ${MONTHS[+b.at.slice(5, 7) - 1].slice(0, 3)}.</span>
+      ${/^https:\/\//.test(b.url || '') ? `<br><a class="muted" href="${esc(b.url)}" target="_blank" rel="noopener">Ver tasa de hoy</a>` : ''}</td>${cell(b, 'buy', b.buy === bestBuy)}${cell(b, 'sell', b.sell === bestSell)}</tr>`).join('')}</table>
+    <p>Cambio promedio: <b>${rate(average)}</b>.</p>
+    <div class="grid"><label class="full">Tasa que usa tu presupuesto<select id="fxBank"><option value="">Fija: ${rate(+cfg.fx)}</option>${options(banks.map(b => ({ id: b.id, name: `Compra de ${b.name}: ${rate(b.buy)}` })), cfg.fxBank)}</select></label></div>`);
+  calculate();
+}
+
+function calculate() {
+  const banks = fx?.banks || [];
+  if (!banks.length) return;
+  const selling = $('fxMode').value === 'sell', key = selling ? 'buy' : 'sell', usd = fxSide === 'usd';
+  const ranked = [...banks].sort((a, b) => (selling ? b.buy - a.buy : a.sell - b.sell)), best = ranked[0];
+  const from = $(usd ? 'fxUsd' : 'fxCrc'), to = $(usd ? 'fxCrc' : 'fxUsd'), v = num(from.value);
+  const convert = b => (usd ? v * b[key] : v / b[key]), show = usd ? colones : dollars, top = convert(best);
+  if (document.activeElement !== to || !v) to.value = v ? (usd ? Math.round(top) : top.toFixed(2)) : '';
+
+  const phrase = selling
+    ? (usd ? `Recibes <b>${show(top)}</b> por ${dollars(v)}.` : `Vendes <b>${show(top)}</b> para recibir ${colones(v)}.`)
+    : (usd ? `Pagas <b>${show(top)}</b> por ${dollars(v)}.` : `Compras <b>${show(top)}</b> con ${colones(v)}.`);
+  const worse = selling ? (usd ? 'menos' : 'más por vender') : (usd ? 'más' : 'menos');
+  $('fxResult').innerHTML = `<div class="note"><b>${esc(best.name)}</b> es el mejor: ${rate(best[key])} por dólar.${v ? `<br>${phrase}` : ''}</div>`
+    + (v ? ranked.map(b => {
+      const diff = Math.abs(convert(b) - top);
+      return `<div class="item"><div class="line"><b>${esc(b.name)}</b><span class="num">${show(convert(b))}</span></div><span class="muted">${diff >= (usd ? 1 : 0.01) ? `${show(diff)} ${worse}` : 'Mejor opción'}</span></div>`;
+    }).join('') : '');
+}
+
+async function saveBanks(banks) {
+  if (JSON.stringify(banks) !== JSON.stringify(fx.banks)) await store.set('rates/main', { banks });
+  const chosen = banks.find(b => b.id === cfg.fxBank);
+  if (chosen && chosen.buy !== cfg.fx) await store.update('config/main', { fx: chosen.buy });
+}
+
+const withRates = (found, src) => fx.banks.map(b => (found[b.id] ? { ...b, ...found[b.id], src, at: today() } : b));
+
+async function updateFromBanks() {
+  if (!fx) return;
+  $('ratesBanks').disabled = true;
+  setText('ratesStatus', 'Consultando a los bancos…');
+  try {
+    const found = await readBanks();
+    let banks = withRates(found, 'banco');
+    // Para los que no respondieron, la hoja sirve de respaldo. La del Banco Nacional se llena a mano, así que no cuenta.
+    let sheet = {};
+    if (fx.banks.some(b => !found[b.id] && b.id !== 'bn') && cfg.sheet && hasAccess(SHEETS)) {
+      sheet = await readSheet(googleGet, cfg.sheet, fx.banks).catch(e => { console.warn(e); return {}; });
+      banks = banks.map(b => (!found[b.id] && sheet[b.id] && b.id !== 'bn' ? { ...b, ...sheet[b.id], src: 'hoja', at: today() } : b));
+    }
+    await saveBanks(banks);
+    const names = list => list.map(b => b.name).join(', ');
+    const direct = fx.banks.filter(b => found[b.id]), viaSheet = banks.filter(b => !found[b.id] && b.id !== 'bn' && sheet[b.id]);
+    const missing = fx.banks.filter(b => !found[b.id] && !viaSheet.some(x => x.id === b.id));
+    setText('ratesStatus', [
+      direct.length && `Directo del banco: ${names(direct)}.`,
+      viaSheet.length && `De tu hoja: ${names(viaSheet)}.`,
+      missing.length && `No se pudo leer desde la app: ${names(missing)}.`,
+    ].filter(Boolean).join(' '));
+  } catch (e) {
+    console.error(e);
+    setText('ratesStatus', 'No se pudieron guardar las tasas. Prueba de nuevo.');
+  }
+  $('ratesBanks').disabled = false;
+}
+
+async function updateFromSheet() {
+  try {
+    if (!hasAccess(SHEETS)) await askAccess([GMAIL, SHEETS]);
+    setText('ratesStatus', 'Leyendo tu hoja…');
+    const found = await readSheet(googleGet, cfg.sheet, fx.banks);
+    delete found.bn;
+    const names = fx.banks.filter(b => found[b.id]).map(b => b.name).join(', ');
+    await saveBanks(withRates(found, 'hoja'));
+    setText('ratesStatus', names ? `Tasas leídas de tu hoja: ${names}.` : 'Tu hoja no trae tasas válidas ahora.');
+  } catch (e) {
+    setText('ratesStatus', explain(e, 'tu hoja', 'Google Sheets API'));
+  }
+}
+
+/* ---------- Correos ---------- */
+function explain(e, what, api) {
+  console.error(e);
+  if (/popup-closed|cancelled-popup/.test(e?.code || '')) return 'Cerraste la ventana de Google antes de terminar.';
+  if (e?.code === 'auth/popup-blocked') return 'El navegador bloqueó la ventana de Google. Permítela y toca de nuevo.';
+  if (e?.code === 'auth/user-mismatch') return 'Elige la misma cuenta de Google con la que entraste.';
+  if (e instanceof GoogleError) {
+    if (/SERVICE_DISABLED|accessNotConfigured/i.test(e.reason)) return `Falta activar ${api} en Google Cloud.`;
+    if (e.status === 401 || /SCOPE|insufficientPermissions/i.test(e.reason)) return `Falta el permiso para leer ${what}. Toca de nuevo y marca la casilla.`;
+  }
+  return `No se pudo leer ${what}. Prueba de nuevo en un momento.`;
+}
+
+async function sync() {
+  if (syncing || importing || !['config', 'tx', 'bills', 'rules'].every(k => ready.has(k))) return;
+  syncing = true;
+  $('sync').disabled = true;
+  try {
+    if (!hasAccess(GMAIL)) await askAccess(localStorage.useSheet ? [GMAIL, SHEETS] : [GMAIL]);
+    setText('status', 'Buscando avisos del BAC…');
+    const from = new Date(`${cfg.lastSync || cfg.start}T12:00`);
+    if (cfg.lastSync) from.setDate(from.getDate() - 3); // por si algún aviso llegó tarde
+    const { added, unreadable } = await readNotices({
+      get: googleGet,
+      since: ymd(from),
+      known: id => txs.has(id),
+      onTx: (id, t) => store.set(`tx/${id}`, { ...t, cat: classify(t, bills, rules), ...(t.cur === 'USD' ? { fx: cfg.fx } : {}) }),
+      onProgress: n => setText('status', `Leyendo correos: ${n} listos`),
+    });
+    await store.update('config/main', { lastSync: today() });
+    setText('status', (added ? `${added} ${added === 1 ? 'gasto nuevo' : 'gastos nuevos'}` : 'Todo al día')
+      + (unreadable ? `. ${unreadable} ${unreadable === 1 ? 'aviso no se pudo leer' : 'avisos no se pudieron leer'}` : ''));
+  } catch (e) {
+    setText('status', explain(e, 'tus correos', 'Gmail API'));
+  }
+  syncing = false;
+  $('sync').disabled = false;
+}
+
+/* ---------- Guardar cambios ---------- */
+const saveFailed = e => { console.error(e); setText('status', 'No se pudo guardar. Prueba de nuevo.'); render(); };
+
+function onEdit({ target: t }) {
+  if (!store || !cfg) return;
+  const d = t.dataset, value = num(t.value);
+  let job;
+  if (d.tx) {
+    const x = txs.get(d.tx), bill = t.value.startsWith('fijo:') ? t.value.slice(5) : null;
+    job = store.update(`tx/${d.tx}`, { cat: bill ? 'fijo' : t.value, bill });
+    // La app aprende la categoría de cada comercio para los próximos gastos.
+    if (x.src === 'tarjeta' && !bill && ready.has('rules')) {
+      const map = { ...rules, [ruleKey(x.m)]: t.value };
+      job = job.then(() => store.set('rules/main', { map }));
+    }
+  } else if (d.paid) job = store.set(`paid/${month}`, { ...(paid[month] || {}), [d.paid]: t.checked });
+  else if (d.bill) job = store.update(`bills/${d.bill}`, { amt: value });
+  else if (d.cat) job = store.update('config/main', { cats: cfg.cats.map(c => (c.id === d.cat ? { ...c, budget: value } : c)) });
+  else if (d.prov) job = store.update('config/main', { prov: cfg.prov.map(p => (p.id === d.prov ? { ...p, amt: value } : p)) });
+  else if (d.cfg && value > 0) job = store.update('config/main', { [d.cfg]: value, ...(d.cfg === 'fx' ? { fxBank: null } : {}) });
+  else if (d.rate && value > 0) {
+    const [id, key] = d.rate.split('.');
+    job = saveBanks(fx.banks.map(b => (b.id === id ? { ...b, [key]: value, src: 'mano', at: today() } : b)));
+  } else if (t.id === 'fxBank') {
+    const bank = fx.banks.find(b => b.id === t.value);
+    job = store.update('config/main', bank ? { fxBank: bank.id, fx: bank.buy } : { fxBank: null });
+  }
+  job?.catch(saveFailed);
+}
+
+async function pasteRates(e) {
+  const json = e.target.value.match(/\{[\s\S]*\}/)?.[0];
+  if (!json || !fx) return;
+  let bn;
+  try { bn = parseBancoNacional(json); } catch { return; } // todavía incompleto
+  if (!bn) { setText('ratesStatus', 'No encontré tasas válidas en ese texto.'); return; }
+  try {
+    await saveBanks(withRates({ bn }, 'mano'));
+    e.target.value = '';
+    setText('ratesStatus', 'Tasa del Banco Nacional actualizada.');
+  } catch (err) { saveFailed(err); }
+}
+
+async function importFile(e) {
+  const file = e.target.files[0], say = text => setText(cfg ? 'status' : 'gateText', text);
+  e.target.value = '';
+  if (!file) return;
+  if (cfg && !confirm('La copia va a reemplazar los datos que tengan el mismo nombre. ¿Continuar?')) return;
+  say('Importando…');
+  importing = true; // los datos llegan por partes: no mostrar ni calcular nada hasta tenerlos todos
+  try {
+    await store.importAll(JSON.parse(await file.text()));
+    location.reload();
+  } catch (err) {
+    console.error(err);
+    importing = false;
+    say('No se pudo importar ese archivo. Revisa que sea la copia de Mis finanzas.');
+  }
+}
+
+async function exportFile() {
+  try {
+    const url = URL.createObjectURL(new Blob([JSON.stringify(await store.exportAll())], { type: 'application/json' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `mis-finanzas-${today()}.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  } catch (e) { saveFailed(e); }
+}
+
+/* ---------- Arranque ---------- */
+function showTab() {
+  const hash = location.hash.slice(1), current = TABS.includes(hash) ? hash : 'hoy';
+  for (const id of TABS) $(`s-${id}`).hidden = id !== current;
+  for (const a of document.querySelectorAll('nav a')) a.toggleAttribute('aria-current', a.hash === `#${current}`);
+}
+
+function moveMonth(n) {
+  const [y, m] = month.split('-').map(Number);
+  month = ymd(new Date(y, m - 1 + n, 1)).slice(0, 7);
+  render();
+}
+
+function gate(text, ...buttons) {
+  setText('gateText', text);
+  for (const id of ['login', 'import', 'gateLogout']) $(id).hidden = !buttons.includes(id);
+}
+
+function refresh() {
+  if (importing) return;
+  const open = Boolean(cfg);
+  $('gate').hidden = open;
+  for (const id of ['summary', 'app', 'monthPicker']) $(id).hidden = !open;
+  if (!open) {
+    if (ready.has('config')) gate('Todavía no hay datos en esta cuenta. Importa tu archivo de Mis finanzas para empezar.', 'import', 'gateLogout');
+    return;
+  }
+  render();
+  $('ratesSheet').hidden = !cfg.sheet;
+  if (!started && ['config', 'tx', 'bills', 'rules', 'rates'].every(k => ready.has(k))) {
+    started = true;
+    updateFromBanks();
+    if (hasAccess(GMAIL)) sync();
+    else setText('status', 'Toca para buscar gastos nuevos.');
+  }
+}
+
+function openData(user) {
+  store = openStore(user.uid);
+  const fail = e => {
+    console.error(e);
+    const text = e.code === 'permission-denied' ? 'Firestore no permite leer tus datos. Revisa que las reglas estén publicadas.' : 'No se pudo abrir la base de datos. Revisa que Firestore esté creado y vuelve a abrir la página.';
+    if (cfg) setText('status', text); else gate(text, 'gateLogout');
+  };
+  const on = (key, apply) => (data, confirmed) => { apply(data); if (confirmed) ready.add(key); refresh(); };
+  const yearAgo = new Date();
+  yearAgo.setMonth(yearAgo.getMonth() - 13);
+  store.watchDoc('config/main', on('config', d => { cfg = d; }), fail);
+  store.watchDoc('rules/main', on('rules', d => { rules = d?.map || {}; }), fail);
+  store.watchDoc('rates/main', on('rates', d => { fx = d; }), fail);
+  store.watchAll('bills', on('bills', l => { bills = l.map(([id, d]) => ({ id, ...d })); }), fail);
+  store.watchAll('paid', on('paid', l => { paid = Object.fromEntries(l); }), fail);
+  store.watchAll('tx', on('tx', l => { txs = new Map(l); }), fail, ymd(yearAgo));
+}
+
+document.addEventListener('change', onEdit);
+document.addEventListener('click', e => {
+  const t = e.target;
+  if (t.dataset.delete) store.remove(`tx/${t.dataset.delete}`).catch(saveFailed);
+  if ('logout' in t.dataset) logout().finally(() => location.reload());
+  if (t.id === 'copy') navigator.clipboard.writeText(csv).then(() => setText('copyStatus', 'Copiado. Pégalo en tu hoja.'), () => setText('copyStatus', 'El navegador no permitió copiar.'));
+});
+$('cash').addEventListener('submit', e => {
+  e.preventDefault();
+  const a = num($('cashAmount').value);
+  if (!a) return;
+  const t = { d: $('cashDate').value || today(), m: $('cashName').value.trim(), a, cur: 'CRC', cat: $('cashCat').value, src: 'manual' };
+  store.add('tx', t).then(() => { $('cashName').value = $('cashAmount').value = $('cashDate').value = ''; }, saveFailed);
+});
+$('fxForm').addEventListener('submit', e => e.preventDefault());
+$('fxUsd').addEventListener('input', () => { fxSide = 'usd'; calculate(); });
+$('fxCrc').addEventListener('input', () => { fxSide = 'crc'; calculate(); });
+$('fxMode').addEventListener('change', calculate);
+$('fxNeed').onclick = () => { $('fxMode').value = 'sell'; fxSide = 'crc'; $('fxCrc').value = Math.round(monthNeed); $('fxUsd').value = ''; calculate(); };
+$('ratesBanks').onclick = updateFromBanks;
+$('ratesSheet').onclick = () => { localStorage.useSheet = '1'; updateFromSheet(); };
+$('ratesPaste').addEventListener('input', pasteRates);
+$('prev').onclick = () => moveMonth(-1);
+$('next').onclick = () => moveMonth(1);
+$('sync').onclick = sync;
+$('import').onclick = $('restore').onclick = () => $('file').click();
+$('file').addEventListener('change', importFile);
+$('export').onclick = exportFile;
+$('login').onclick = () => askAccess([GMAIL]).catch(e => {
+  setText('gateText', e.code === 'auth/unauthorized-domain' ? `Falta autorizar ${location.hostname} en Firebase Authentication.`
+    : e.code === 'auth/admin-restricted-operation' ? 'Esta app es personal y no acepta cuentas nuevas.'
+    : /popup/.test(e.code || '') ? explain(e) : `No se pudo entrar (${e.code || 'error'}). Prueba de nuevo.`);
+});
+addEventListener('hashchange', showTab);
+showTab();
+
+if (!configured) gate('Falta conectar Firebase: completa js/config.js.');
+else onUser(user => {
+  if (user && !store) { gate('Abriendo tus datos…'); openData(user); }
+  else if (!user) gate('Entra con tu cuenta de Google para ver tus finanzas.', 'login');
+});

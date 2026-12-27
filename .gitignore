@@ -1,0 +1,4 @@
+node_modules/
+*.log
+# Exportaciones con datos personales: nunca van al repo
+mis-finanzas-*.json

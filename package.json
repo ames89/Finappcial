@@ -1,0 +1,14 @@
+{
+  "name": "finappcial",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "npx --yes serve -l 5000 .",
+    "test": "node --test test/unit.test.js",
+    "test:rules": "npx --yes firebase-tools@14 emulators:exec --project demo-finappcial --only firestore \"node --test test/rules.test.js\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.5.1"
+  }
+}
