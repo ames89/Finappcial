@@ -83,7 +83,16 @@
       <button id="ratesBanks" class="main">Actualizar tasas de los bancos</button>
       <button id="ratesSheet">Traer tasas de mi hoja</button>
       <p id="ratesStatus" class="muted full" style="margin:0" role="status"></p>
-      <label class="full">Pegar el texto del Banco Nacional<input id="ratesPaste" autocomplete="off" placeholder="{&quot;result&quot;:…}"></label>
+    </div>
+    <h2>Actualizar el Banco Nacional</h2>
+    <ol class="steps">
+      <li><a href="https://www.bncr.fi.cr/_hcms/api/tipo-cambio" target="_blank" rel="noopener">Abre su tasa de hoy</a> y copia todo el texto.</li>
+      <li>Vuelve aquí y toca el botón.</li>
+    </ol>
+    <div class="grid">
+      <button id="bnPaste">Pegar la tasa copiada</button>
+      <p id="bnStatus" class="muted full" style="margin:0" role="status"></p>
+      <label class="full">O pega el texto aquí<input id="ratesPaste" autocomplete="off" placeholder="{&quot;result&quot;:…}"></label>
     </div>
   </section>
 
@@ -104,7 +113,7 @@
 <script>
 // Cada archivo se pide con el commit publicado (?v=...), así una versión nueva nunca sale de la caché.
 (async () => {
-  const MODULES = ['app', 'classify', 'config', 'firebase', 'format', 'gmail', 'money', 'rates'];
+  const MODULES = ['app', 'charts', 'classify', 'config', 'firebase', 'format', 'gmail', 'money', 'rates'];
   const published = async () => {
     try {
       const text = (await (await fetch('version.txt', { cache: 'no-store', signal: AbortSignal.timeout(5000) })).text()).trim();
