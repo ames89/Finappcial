@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { parseNotice, decodePart } from '../js/gmail.js';
 import { classify, paysBill } from '../js/classify.js';
 import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
+import { withDollars, toDollars, toColones } from '../js/money.js';
 
 const card = (type, amount, date = 'Dic 23, 2026, 10:43') =>
   `Comercio:\n\t TIENDA EJEMPLO \n Ciudad y país: San José, Costa Rica Fecha: ${date} MASTER: ************0000 Autorización: 1 Referencia: 2 Tipo de Transacción: ${type} Monto: ${amount}  ¿Tiene dudas?`;
@@ -46,4 +47,12 @@ test('tasas', () => {
   assert.deepEqual(parseBancoNacional('{"result":{"tipoCompraDolares":440,"tipoVentaDolares":454}}'), { buy: 440, sell: 454 });
   assert.equal(validRate(456, 442), null);
   assert.equal(validRate(undefined, 5), null);
+});
+
+test('colones y dólares', () => {
+  assert.equal(toColones(800, 442), 353600);
+  assert.equal(toDollars(100000, 442), 226.24);
+  assert.equal(toDollars(100, 0), 0);
+  // Lo escrito en dólares sigue la tasa; lo escrito en colones no cambia.
+  assert.deepEqual(withDollars([{ amt: 1, usd: 100 }, { amt: 5000, usd: null }], 'amt', 450), [{ amt: 45000, usd: 100 }, { amt: 5000, usd: null }]);
 });

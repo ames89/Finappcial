@@ -1,6 +1,7 @@
 import {
   configured, onUser, askAccess, hasAccess, logout, googleGet, openStore, GoogleError, GMAIL, SHEETS,
 } from './firebase.js';
+import { withDollars, toDollars, toColones } from './money.js';
 import { MONTHS, ymd, today, num, esc, colones, rate, dollars } from './format.js';
 import { classify, paysBill, ruleKey } from './classify.js';
 import { readNotices } from './gmail.js';
@@ -11,9 +12,9 @@ const EXTRA = [{ id: 'fijo', name: 'Pago fijo' }, { id: 'ignorar', name: 'No con
 const TABS = ['hoy', 'gastos', 'fijos', 'cambio', 'reportes', 'plan'];
 
 let store, cfg, fx;
-let bills = [], paid = {}, rules = {}, txs = new Map();
+let savedBills = [], bills = [], paid = {}, rules = {}, txs = new Map();
 let month = today().slice(0, 7);
-let syncing = false, importing = false, started = false, fxSide = 'usd', monthNeed = 0, csv = '';
+let syncing = false, importing = false, started = false, fxSide = 'usd', cashSide = 'crc', monthNeed = 0, csv = '';
 const ready = new Set(); // documentos ya confirmados por el servidor
 
 const setText = (id, text) => { $(id).textContent = text; };
@@ -32,6 +33,18 @@ const isPaid = (bill, list, m) => paid[m]?.[bill.id] ?? paymentsOf(bill, list).l
 const realAmount = (bill, list) => (bill.near?.length > 1 ? 0 : sum(paymentsOf(bill, list), inColones));
 
 /* ---------- Vistas ---------- */
+const inDollars = t => (t.cur === 'USD' ? t.a : toDollars(t.a, cfg.fx));
+const bothAmounts = (crc, usd) => `<span class="num both">${colones(crc)}<span class="muted">${dollars(usd)}</span></span>`;
+
+// Dos campos enlazados: al escribir en uno, el otro se calcula con la tasa del presupuesto.
+const moneyFields = (id, data, name, crc, usd = toDollars(crc, cfg.fx)) => `<div class="pair">
+  <label>₡<input id="${id}" ${data} data-money="crc" inputmode="decimal" aria-label="${name}, en colones" value="${Math.round(crc)}"></label>
+  <label>$<input id="${id}-usd" ${data} data-money="usd" inputmode="decimal" aria-label="${name}, en dólares" value="${+usd.toFixed(2)}"></label></div>`;
+const rateNote = () => {
+  const bank = fx?.banks.find(b => b.id === cfg.fxBank);
+  return `Dólar a ${rate(+cfg.fx)}${bank ? `, compra de ${esc(bank.name)}` : ''}.`;
+};
+
 const bar = (pct, over) => `<div class="bar"><i class="${over ? 'over' : ''}" style="width:${clamp(pct)}%"></i></div>`;
 const barRow = (name, value, pct, over) =>
   `<div class="item"><div class="line"><b>${name}</b><span class="num${over ? ' bad' : ''}">${value}</span></div>${bar(pct, over)}</div>`;
@@ -88,7 +101,7 @@ function renderToday(cats, list, due, dueTotal) {
     + (spent.sinpe > 0 ? `<div class="note">Tienes ${colones(spent.sinpe)} en SINPE sin clasificar. <a href="#gastos">Indica en qué se fue</a>.</div>` : '')
     + '<h2>Pagos fijos pendientes</h2>'
     + (due.length
-      ? due.map(b => `<div class="item line"><span><b>${esc(b.name)}</b> <span class="muted">día ${+b.day}</span></span><span class="num">${colones(b.amt)}</span></div>`).join('')
+      ? due.map(b => `<div class="item line"><span><b>${esc(b.name)}</b> <span class="muted">día ${+b.day}</span></span>${bothAmounts(b.amt, toDollars(b.amt, cfg.fx))}</div>`).join('')
         + `<p class="num"><b>Total pendiente: ${colones(dueTotal)}</b></p>`
       : '<p>Ya pagaste todo este mes.</p>'));
 }
@@ -101,7 +114,7 @@ function renderExpenses(cats, list, active, mon) {
     const id = esc(t.id), value = t.cat === 'fijo' && t.bill ? `fijo:${t.bill}` : t.cat;
     const heading = t.d === day ? '' : `<p class="muted day">${+t.d.slice(8)} de ${MONTHS[mon - 1]}</p>`;
     day = t.d;
-    return `${heading}<div class="item tx"><b>${esc(t.m)}</b><span class="num">${colones(inColones(t))}</span>
+    return `${heading}<div class="item tx"><b>${esc(t.m)}</b>${bothAmounts(inColones(t), inDollars(t))}
       <select id="c-${id}" data-tx="${id}" aria-label="Categoría de ${esc(t.m)}">${options([...cats, ...EXTRA], value)}<optgroup label="Pagos fijos">${options(billOptions, value)}</optgroup></select>
       ${t.src === 'manual' ? `<button data-delete="${id}">Borrar</button>` : ''}</div>`;
   }).join(''));
@@ -109,24 +122,24 @@ function renderExpenses(cats, list, active, mon) {
 
 function renderBills(active, list, total, dueTotal) {
   put('s-fijos', `<h2>${colones(total - dueTotal)} pagados de ${colones(total)}</h2>
-    <p class="muted">Se marcan solos los que llegan por correo. Marca a mano los demás.</p>` + active.map(b => {
+    <p class="muted">Se marcan solos los que llegan por correo. Marca a mano los demás. ${rateNote()}</p>` + active.map(b => {
     const id = esc(b.id), real = realAmount(b, list);
-    return `<div class="item line"><label class="check"><input type="checkbox" id="p-${id}" data-paid="${id}"${isPaid(b, list, month) ? ' checked' : ''}>
+    return `<div class="item money"><label class="check"><input type="checkbox" id="p-${id}" data-paid="${id}"${isPaid(b, list, month) ? ' checked' : ''}>
       <span><b>${esc(b.name)}</b><br><span class="muted">día ${+b.day}${b.until ? `, hasta ${MONTHS[+b.until.slice(5) - 1]}` : ''}${real && Math.abs(real - b.amt) > b.amt * 0.05 ? `, real ${colones(real)}` : ''}</span></span></label>
-      <input class="amount" id="a-${id}" data-bill="${id}" inputmode="decimal" aria-label="Monto de ${esc(b.name)}" value="${Math.round(b.amt)}"></div>`;
+      ${moneyFields(`a-${id}`, `data-bill="${id}"`, esc(b.name), b.amt)}</div>`;
   }).join(''));
 }
 
 function renderPlan(cats, billsTotal, budget) {
   const income = cfg.income * cfg.fx, savings = sum(cfg.prov, p => p.amt), free = income - billsTotal - budget - savings;
   const share = (name, v) => barRow(name, `${colones(v)} <span class="muted">${Math.round(v / income * 100)}%</span>`, v / income * 100);
-  const field = (kind, x, value) => `<div class="item line"><b>${esc(x.name)}</b><input class="amount" id="${kind}-${esc(x.id)}" data-${kind}="${esc(x.id)}" inputmode="decimal" aria-label="${esc(x.name)}" value="${Math.round(value)}"></div>`;
+  const field = (kind, x, value) => `<div class="item money"><b>${esc(x.name)}</b>${moneyFields(`${kind}-${esc(x.id)}`, `data-${kind}="${esc(x.id)}"`, esc(x.name), value)}</div>`;
   const bank = fx?.banks.find(b => b.id === cfg.fxBank);
   put('plan', `<h2>A dónde va tu ingreso</h2>${share('Pagos fijos', billsTotal)}${share('Gastos variables', budget)}${share('Ahorro y pagos anuales', savings)}
     <div class="note">${free < 0 ? `<b class="bad">El plan se pasa por ${colones(-free)}.</b> Baja algún monto para que cierre.` : `Quedan <b>${colones(free)}</b> sin asignar.`}</div>
-    <div class="grid"><label>Ingreso neto en dólares<input id="income" data-cfg="income" inputmode="decimal" value="${+cfg.income}"></label>
-    <label>Tipo de cambio${bank ? ` (${esc(bank.name)})` : ''}<input id="fxRate" data-cfg="fx" inputmode="decimal" value="${+cfg.fx}"></label></div>
-    <h2>Presupuesto variable</h2>${cats.map(c => field('cat', c, c.budget)).join('')}
+    <div class="item money"><b>Ingreso neto</b>${moneyFields('income', 'data-income', 'Ingreso neto', income, +cfg.income)}</div>
+    <div class="grid"><label class="full">Tipo de cambio${bank ? ` (${esc(bank.name)})` : ''}<input id="fxRate" data-cfg="fx" inputmode="decimal" value="${+cfg.fx}"></label></div>
+    <h2>Presupuesto variable</h2><p class="muted">${rateNote()}</p>${cats.map(c => field('cat', c, c.budget)).join('')}
     <h2>Ahorro y pagos anuales</h2>${cfg.prov.map(p => field('prov', p, p.amt)).join('')}`);
 }
 
@@ -289,9 +302,18 @@ async function sync() {
 /* ---------- Guardar cambios ---------- */
 const saveFailed = e => { console.error(e); setText('status', 'No se pudo guardar. Prueba de nuevo.'); render(); };
 
+function linkMoney({ target: t }) {
+  if (!cfg || !t.dataset.money) return;
+  const usd = t.dataset.money === 'usd', other = t.closest('.pair').querySelector(`[data-money=${usd ? 'crc' : 'usd'}]`), v = num(t.value);
+  other.value = t.value.trim() === '' ? '' : usd ? toColones(v, cfg.fx) : toDollars(v, cfg.fx);
+  if (t.closest('#cash')) cashSide = t.dataset.money;
+}
+
 function onEdit({ target: t }) {
   if (!store || !cfg) return;
   const d = t.dataset, value = num(t.value);
+  // Un monto escrito en dólares se guarda así, y sus colones siguen la tasa.
+  const usd = d.money === 'usd' ? value : null, crc = usd === null ? value : toColones(usd, cfg.fx);
   let job;
   if (d.tx) {
     const x = txs.get(d.tx), bill = t.value.startsWith('fijo:') ? t.value.slice(5) : null;
@@ -302,9 +324,10 @@ function onEdit({ target: t }) {
       job = job.then(() => store.set('rules/main', { map }));
     }
   } else if (d.paid) job = store.set(`paid/${month}`, { ...(paid[month] || {}), [d.paid]: t.checked });
-  else if (d.bill) job = store.update(`bills/${d.bill}`, { amt: value });
-  else if (d.cat) job = store.update('config/main', { cats: cfg.cats.map(c => (c.id === d.cat ? { ...c, budget: value } : c)) });
-  else if (d.prov) job = store.update('config/main', { prov: cfg.prov.map(p => (p.id === d.prov ? { ...p, amt: value } : p)) });
+  else if (d.bill) job = store.update(`bills/${d.bill}`, { amt: crc, usd });
+  else if (d.cat) job = store.update('config/main', { cats: cfg.cats.map(c => (c.id === d.cat ? { ...c, budget: crc, usd } : c)) });
+  else if (d.prov) job = store.update('config/main', { prov: cfg.prov.map(p => (p.id === d.prov ? { ...p, amt: crc, usd } : p)) });
+  else if ('income' in d && value > 0) job = store.update('config/main', { income: usd ?? toDollars(value, cfg.fx) });
   else if (d.cfg && value > 0) job = store.update('config/main', { [d.cfg]: value, ...(d.cfg === 'fx' ? { fxBank: null } : {}) });
   else if (d.rate && value > 0) {
     const [id, key] = d.rate.split('.');
@@ -392,6 +415,8 @@ function refresh() {
   }
 }
 
+const priceBills = () => { bills = cfg ? withDollars(savedBills, 'amt', cfg.fx) : savedBills; };
+
 function openData(user) {
   store = openStore(user.uid);
   const fail = e => {
@@ -402,14 +427,15 @@ function openData(user) {
   const on = (key, apply) => (data, confirmed) => { apply(data); if (confirmed) ready.add(key); refresh(); };
   const yearAgo = new Date();
   yearAgo.setMonth(yearAgo.getMonth() - 13);
-  store.watchDoc('config/main', on('config', d => { cfg = d; }), fail);
+  store.watchDoc('config/main', on('config', d => { cfg = d && { ...d, cats: withDollars(d.cats, 'budget', d.fx), prov: withDollars(d.prov, 'amt', d.fx) }; priceBills(); }), fail);
   store.watchDoc('rules/main', on('rules', d => { rules = d?.map || {}; }), fail);
   store.watchDoc('rates/main', on('rates', d => { fx = d; }), fail);
-  store.watchAll('bills', on('bills', l => { bills = l.map(([id, d]) => ({ id, ...d })); }), fail);
+  store.watchAll('bills', on('bills', l => { savedBills = l.map(([id, d]) => ({ id, ...d })); priceBills(); }), fail);
   store.watchAll('paid', on('paid', l => { paid = Object.fromEntries(l); }), fail);
   store.watchAll('tx', on('tx', l => { txs = new Map(l); }), fail, ymd(yearAgo));
 }
 
+document.addEventListener('input', linkMoney);
 document.addEventListener('change', onEdit);
 document.addEventListener('click', e => {
   const t = e.target;
@@ -419,10 +445,10 @@ document.addEventListener('click', e => {
 });
 $('cash').addEventListener('submit', e => {
   e.preventDefault();
-  const a = num($('cashAmount').value);
+  const usd = cashSide === 'usd', a = num($(usd ? 'cashUsd' : 'cashAmount').value);
   if (!a) return;
-  const t = { d: $('cashDate').value || today(), m: $('cashName').value.trim(), a, cur: 'CRC', cat: $('cashCat').value, src: 'manual' };
-  store.add('tx', t).then(() => { $('cashName').value = $('cashAmount').value = $('cashDate').value = ''; }, saveFailed);
+  const t = { d: $('cashDate').value || today(), m: $('cashName').value.trim(), a, cur: usd ? 'USD' : 'CRC', ...(usd ? { fx: cfg.fx } : {}), cat: $('cashCat').value, src: 'manual' };
+  store.add('tx', t).then(() => { $('cashName').value = $('cashAmount').value = $('cashUsd').value = $('cashDate').value = ''; }, saveFailed);
 });
 $('fxForm').addEventListener('submit', e => e.preventDefault());
 $('fxUsd').addEventListener('input', () => { fxSide = 'usd'; calculate(); });
