@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { parseNotice, decodePart } from '../js/gmail.js';
 import { classify, paysBill } from '../js/classify.js';
 import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
@@ -55,4 +56,9 @@ test('colones y dólares', () => {
   assert.equal(toDollars(100, 0), 0);
   // Lo escrito en dólares sigue la tasa; lo escrito en colones no cambia.
   assert.deepEqual(withDollars([{ amt: 1, usd: 100 }, { amt: 5000, usd: null }], 'amt', 450), [{ amt: 45000, usd: 100 }, { amt: 5000, usd: null }]);
+});
+
+test('todos los módulos llevan versión', () => {
+  const listed = readFileSync('index.html', 'utf8').match(/MODULES = \[(.*?)\]/)[1].match(/\w+/g);
+  assert.deepEqual(listed, readdirSync('js').map(f => f.replace('.js', '')).sort());
 });

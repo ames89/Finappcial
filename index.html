@@ -9,7 +9,7 @@
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500;600&display=swap">
-<link rel="stylesheet" href="css/app.css">
+<link rel="stylesheet" href="css/app.css" id="styles">
 </head>
 <body>
 <header><div class="wrap">
@@ -91,6 +91,45 @@
   </section>
 </main>
 </div>
-<script type="module" src="js/app.js"></script>
+<script>
+// Cada archivo se pide con el commit publicado (?v=...), así una versión nueva nunca sale de la caché.
+(async () => {
+  const MODULES = ['app', 'classify', 'config', 'firebase', 'format', 'gmail', 'money', 'rates'];
+  const published = async () => {
+    try {
+      const text = (await (await fetch('version.txt', { cache: 'no-store', signal: AbortSignal.timeout(5000) })).text()).trim();
+      return /^[0-9a-f]{40}$/.test(text) ? text : '';
+    } catch { return ''; }
+  };
+  const update = async version => {
+    localStorage.version = version;
+    await fetch(location.pathname, { cache: 'reload' }).catch(() => {}); // renueva también esta página
+    location.reload();
+  };
+
+  const known = localStorage.version || '', version = await published() || known;
+  if (known && version !== known) return update(version);
+  if (version) localStorage.version = version;
+
+  const suffix = version ? `?v=${version}` : '';
+  document.getElementById('styles').href = `css/app.css${suffix}`;
+  const map = document.createElement('script');
+  map.type = 'importmap';
+  map.textContent = JSON.stringify({ imports: Object.fromEntries(MODULES.map(m => [`./js/${m}.js`, `./js/${m}.js${suffix}`])) });
+  document.head.append(map);
+  const app = document.createElement('script');
+  app.type = 'module';
+  app.src = `js/app.js${suffix}`;
+  document.body.append(app);
+
+  // Si la app quedó abierta, se actualiza al volver a ella, salvo que haya un gasto a medio escribir.
+  document.addEventListener('visibilitychange', async () => {
+    if (document.hidden) return;
+    const latest = await published();
+    const writing = ['cashName', 'cashAmount'].some(id => document.getElementById(id).value);
+    if (latest && latest !== version && !writing) update(latest);
+  });
+})();
+</script>
 </body>
 </html>
