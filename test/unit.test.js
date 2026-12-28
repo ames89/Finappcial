@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { parseNotice, decodePart } from '../js/gmail.js';
 import { classify, paysBill } from '../js/classify.js';
 import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
-import { withDollars, toDollars, toColones } from '../js/money.js';
+import { withDollars, toDollars, toColones, rateOn, txColones, txDollars } from '../js/money.js';
 
 const card = (type, amount, date = 'Dic 23, 2026, 10:43') =>
   `Comercio:\n\t TIENDA EJEMPLO \n Ciudad y país: San José, Costa Rica Fecha: ${date} MASTER: ************0000 Autorización: 1 Referencia: 2 Tipo de Transacción: ${type} Monto: ${amount}  ¿Tiene dudas?`;
@@ -61,4 +61,16 @@ test('colones y dólares', () => {
 test('todos los módulos llevan versión', () => {
   const listed = readFileSync('index.html', 'utf8').match(/MODULES = \[(.*?)\]/)[1].match(/\w+/g);
   assert.deepEqual(listed, readdirSync('js').map(f => f.replace('.js', '')).sort());
+});
+
+test('cambio por fecha', () => {
+  const days = { '2026-12-27': 442, '2026-12-30': 450 };
+  assert.equal(rateOn(days, '2026-12-28', 460), 442);
+  assert.equal(rateOn(days, '2026-12-30', 460), 450);
+  assert.equal(rateOn(days, '2026-12-01', 460), 460);
+  assert.equal(rateOn(undefined, '2026-12-01', 460), 460);
+  // El cambio guardado manda sobre el actual.
+  assert.equal(txColones({ a: 10, cur: 'USD', fx: 400 }, 460), 4000);
+  assert.equal(txDollars({ a: 4000, cur: 'CRC', fx: 400 }, 460), 10);
+  assert.equal(txDollars({ a: 4600, cur: 'CRC' }, 460), 10);
 });

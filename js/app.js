@@ -1,7 +1,7 @@
 import {
   configured, onUser, askAccess, hasAccess, logout, googleGet, openStore, GoogleError, GMAIL, SHEETS,
 } from './firebase.js';
-import { withDollars, toDollars, toColones } from './money.js';
+import { withDollars, toDollars, toColones, rateOn, txColones, txDollars } from './money.js';
 import { MONTHS, ymd, today, num, esc, colones, rate, dollars } from './format.js';
 import { classify, paysBill, ruleKey } from './classify.js';
 import { readNotices } from './gmail.js';
@@ -18,7 +18,8 @@ let syncing = false, importing = false, started = false, fxSide = 'usd', cashSid
 const ready = new Set(); // documentos ya confirmados por el servidor
 
 const setText = (id, text) => { $(id).textContent = text; };
-const inColones = t => (t.cur === 'USD' ? t.a * (t.fx || cfg.fx) : t.a);
+const inColones = t => txColones(t, cfg.fx);
+const fxOn = date => rateOn(fx?.days, date, cfg.fx);
 const sum = (list, fn) => list.reduce((s, x) => s + fn(x), 0);
 const clamp = p => Math.max(0, Math.min(100, p || 0));
 const isVariable = t => t.cat !== 'fijo' && t.cat !== 'ignorar';
@@ -33,11 +34,10 @@ const isPaid = (bill, list, m) => paid[m]?.[bill.id] ?? paymentsOf(bill, list).l
 const realAmount = (bill, list) => (bill.near?.length > 1 ? 0 : sum(paymentsOf(bill, list), inColones));
 
 /* ---------- Vistas ---------- */
-const inDollars = t => (t.cur === 'USD' ? t.a : toDollars(t.a, cfg.fx));
 const bothAmounts = (crc, usd) => `<span class="num both">${colones(crc)}<span class="muted">${dollars(usd)}</span></span>`;
 
-// Dos campos enlazados: al escribir en uno, el otro se calcula con la tasa del presupuesto.
-const moneyFields = (id, data, name, crc, usd = toDollars(crc, cfg.fx)) => `<div class="pair">
+// Dos campos enlazados: al escribir en uno, el otro se calcula con la tasa del renglón o, si no tiene, la del presupuesto.
+const moneyFields = (id, data, name, crc, usd = toDollars(crc, cfg.fx), fxOwn = '') => `<div class="pair" data-fx="${fxOwn}">
   <label>₡<input id="${id}" ${data} data-money="crc" inputmode="decimal" aria-label="${name}, en colones" value="${Math.round(crc)}"></label>
   <label>$<input id="${id}-usd" ${data} data-money="usd" inputmode="decimal" aria-label="${name}, en dólares" value="${+usd.toFixed(2)}"></label></div>`;
 const rateNote = () => {
@@ -114,7 +114,9 @@ function renderExpenses(cats, list, active, mon) {
     const id = esc(t.id), value = t.cat === 'fijo' && t.bill ? `fijo:${t.bill}` : t.cat;
     const heading = t.d === day ? '' : `<p class="muted day">${+t.d.slice(8)} de ${MONTHS[mon - 1]}</p>`;
     day = t.d;
-    return `${heading}<div class="item tx"><b>${esc(t.m)}</b>${bothAmounts(inColones(t), inDollars(t))}
+    const own = t.fx || cfg.fx;
+    return `${heading}<div class="item tx"><div class="money"><span><b>${esc(t.m)}</b><br><span class="muted">Cambio: ${rate(own)}</span></span>
+      ${moneyFields(`m-${id}`, `data-amount="${id}"`, esc(t.m), inColones(t), txDollars(t, cfg.fx), own)}</div>
       <select id="c-${id}" data-tx="${id}" aria-label="Categoría de ${esc(t.m)}">${options([...cats, ...EXTRA], value)}<optgroup label="Pagos fijos">${options(billOptions, value)}</optgroup></select>
       ${t.src === 'manual' ? `<button data-delete="${id}">Borrar</button>` : ''}</div>`;
   }).join(''));
@@ -210,7 +212,7 @@ function calculate() {
 }
 
 async function saveBanks(banks) {
-  if (JSON.stringify(banks) !== JSON.stringify(fx.banks)) await store.set('rates/main', { banks });
+  if (JSON.stringify(banks) !== JSON.stringify(fx.banks)) await store.set('rates/main', { ...fx, banks });
   const chosen = banks.find(b => b.id === cfg.fxBank);
   if (chosen && chosen.buy !== cfg.fx) await store.update('config/main', { fx: chosen.buy });
 }
@@ -244,6 +246,16 @@ async function updateFromBanks() {
     setText('ratesStatus', 'No se pudieron guardar las tasas. Prueba de nuevo.');
   }
   $('ratesBanks').disabled = false;
+}
+
+// Anota la tasa de hoy y completa los gastos viejos que no tienen cambio guardado.
+async function keepRates() {
+  if (!fx || !(cfg.fx > 0)) return;
+  try {
+    if (fx.days?.[today()] !== cfg.fx) await store.update('rates/main', { days: { ...fx.days, [today()]: cfg.fx } });
+    const missing = [...txs].filter(([, t]) => !(t.fx > 0)).map(([id]) => `tx/${id}`);
+    if (missing.length) await store.updateMany(missing, { fx: cfg.fx });
+  } catch (e) { saveFailed(e); }
 }
 
 async function updateFromSheet() {
@@ -286,7 +298,7 @@ async function sync() {
       get: googleGet,
       since: ymd(from),
       known: id => txs.has(id),
-      onTx: (id, t) => store.set(`tx/${id}`, { ...t, cat: classify(t, bills, rules), ...(t.cur === 'USD' ? { fx: cfg.fx } : {}) }),
+      onTx: (id, t) => store.set(`tx/${id}`, { ...t, cat: classify(t, bills, rules), fx: fxOn(t.d) }),
       onProgress: n => setText('status', `Leyendo correos: ${n} listos`),
     });
     await store.update('config/main', { lastSync: today() });
@@ -305,8 +317,9 @@ const saveFailed = e => { console.error(e); setText('status', 'No se pudo guarda
 function linkMoney({ target: t }) {
   if (!cfg || !t.dataset.money) return;
   const usd = t.dataset.money === 'usd', other = t.closest('.pair').querySelector(`[data-money=${usd ? 'crc' : 'usd'}]`), v = num(t.value);
-  other.value = t.value.trim() === '' ? '' : usd ? toColones(v, cfg.fx) : toDollars(v, cfg.fx);
-  if (t.closest('#cash')) cashSide = t.dataset.money;
+  const inCash = t.closest('#cash'), own = inCash ? fxOn($('cashDate').value || today()) : num(t.closest('.pair').dataset.fx) || cfg.fx;
+  other.value = t.value.trim() === '' ? '' : usd ? toColones(v, own) : toDollars(v, own);
+  if (inCash) cashSide = t.dataset.money;
 }
 
 function onEdit({ target: t }) {
@@ -315,7 +328,12 @@ function onEdit({ target: t }) {
   // Un monto escrito en dólares se guarda así, y sus colones siguen la tasa.
   const usd = d.money === 'usd' ? value : null, crc = usd === null ? value : toColones(usd, cfg.fx);
   let job;
-  if (d.tx) {
+  if (d.amount) {
+    // Se guarda lo que se escribió, en su moneda, junto con el cambio de su fecha.
+    if (t.value.trim() === '') { setTimeout(render); return; }
+    const x = txs.get(d.amount);
+    job = store.update(`tx/${d.amount}`, { a: value, cur: usd === null ? 'CRC' : 'USD', fx: x.fx || cfg.fx });
+  } else if (d.tx) {
     const x = txs.get(d.tx), bill = t.value.startsWith('fijo:') ? t.value.slice(5) : null;
     job = store.update(`tx/${d.tx}`, { cat: bill ? 'fijo' : t.value, bill });
     // La app aprende la categoría de cada comercio para los próximos gastos.
@@ -409,7 +427,7 @@ function refresh() {
   $('ratesSheet').hidden = !cfg.sheet;
   if (!started && ['config', 'tx', 'bills', 'rules', 'rates'].every(k => ready.has(k))) {
     started = true;
-    updateFromBanks();
+    updateFromBanks().then(keepRates);
     if (hasAccess(GMAIL)) sync();
     else setText('status', 'Toca para buscar gastos nuevos.');
   }
@@ -447,16 +465,18 @@ $('cash').addEventListener('submit', e => {
   e.preventDefault();
   const usd = cashSide === 'usd', a = num($(usd ? 'cashUsd' : 'cashAmount').value);
   if (!a) return;
-  const t = { d: $('cashDate').value || today(), m: $('cashName').value.trim(), a, cur: usd ? 'USD' : 'CRC', ...(usd ? { fx: cfg.fx } : {}), cat: $('cashCat').value, src: 'manual' };
+  const d = $('cashDate').value || today();
+  const t = { d, m: $('cashName').value.trim(), a, cur: usd ? 'USD' : 'CRC', fx: fxOn(d), cat: $('cashCat').value, src: 'manual' };
   store.add('tx', t).then(() => { $('cashName').value = $('cashAmount').value = $('cashUsd').value = $('cashDate').value = ''; }, saveFailed);
 });
+$('cashDate').addEventListener('change', () => linkMoney({ target: $(cashSide === 'usd' ? 'cashUsd' : 'cashAmount') }));
 $('fxForm').addEventListener('submit', e => e.preventDefault());
 $('fxUsd').addEventListener('input', () => { fxSide = 'usd'; calculate(); });
 $('fxCrc').addEventListener('input', () => { fxSide = 'crc'; calculate(); });
 $('fxMode').addEventListener('change', calculate);
 $('fxNeed').onclick = () => { $('fxMode').value = 'sell'; fxSide = 'crc'; $('fxCrc').value = Math.round(monthNeed); $('fxUsd').value = ''; calculate(); };
-$('ratesBanks').onclick = updateFromBanks;
-$('ratesSheet').onclick = () => { localStorage.useSheet = '1'; updateFromSheet(); };
+$('ratesBanks').onclick = () => updateFromBanks().then(keepRates);
+$('ratesSheet').onclick = () => { localStorage.useSheet = '1'; updateFromSheet().then(keepRates); };
 $('ratesPaste').addEventListener('input', pasteRates);
 $('prev').onclick = () => moveMonth(-1);
 $('next').onclick = () => moveMonth(1);
