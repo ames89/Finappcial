@@ -45,8 +45,11 @@
   <section id="s-gastos" hidden>
     <h2>Agregar un gasto en efectivo</h2>
     <form id="cash" class="grid">
-      <label>Descripción<input id="cashName" required maxlength="60"></label>
-      <label>Monto en colones<input id="cashAmount" required inputmode="decimal"></label>
+      <label class="full">Descripción<input id="cashName" required maxlength="60"></label>
+      <div class="pair full">
+        <label>₡<input id="cashAmount" data-money="crc" required inputmode="decimal" aria-label="Monto en colones"></label>
+        <label>$<input id="cashUsd" data-money="usd" inputmode="decimal" aria-label="Monto en dólares"></label>
+      </div>
       <label>Fecha<input id="cashDate" type="date"></label>
       <label>Categoría<select id="cashCat"></select></label>
       <button class="main">Agregar</button>
