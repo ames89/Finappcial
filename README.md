@@ -26,6 +26,7 @@ Google puede avisar que la app no está verificada. Es normal en una app persona
 - **Gmail:** el permiso es de solo lectura y dura una hora. Después, el botón "Leer correos del BAC" lo vuelve a pedir. El permiso se guarda solo en la pestaña abierta.
 - **Tasas:** la app consulta a cada banco al abrir. Un banco puede bloquear consultas desde otras páginas (CORS). En ese caso se usa la hoja de cálculo (BAC y Davibank) o se pega el texto (Banco Nacional).
 - **Datos:** todo vive en `users/{uid}/`, y las reglas solo dejan entrar a su dueño.
+- **Versiones:** `version.txt` lleva el commit publicado y la app pide sus archivos con ese valor, así que cada cambio aparece sin limpiar la caché. Pages debe publicar desde la rama (no con `.nojekyll`). Si agregas un archivo en `js/`, inclúyelo en `MODULES` de `index.html`.
 
 ## Desarrollo
 

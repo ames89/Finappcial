@@ -1,0 +1,2 @@
+# GitHub Pages procesa el sitio con Jekyll para escribir el commit publicado en version.txt.
+exclude: [test, node_modules, package.json, package-lock.json, firebase.json, firestore.rules, README.md]

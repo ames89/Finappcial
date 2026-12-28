@@ -1,9 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
 import { parseNotice, decodePart } from '../js/gmail.js';
 import { classify, paysBill } from '../js/classify.js';
 import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
-import { withDollars, toDollars, toColones } from '../js/money.js';
+import { priced, toDollars, toColones, rateOn, txMoney, minus, total } from '../js/money.js';
+import { amount, grouped } from '../js/format.js';
 
 const card = (type, amount, date = 'Dic 23, 2026, 10:43') =>
   `Comercio:\n\t TIENDA EJEMPLO \n Ciudad y país: San José, Costa Rica Fecha: ${date} MASTER: ************0000 Autorización: 1 Referencia: 2 Tipo de Transacción: ${type} Monto: ${amount}  ¿Tiene dudas?`;
@@ -54,5 +56,31 @@ test('colones y dólares', () => {
   assert.equal(toDollars(100000, 442), 226.24);
   assert.equal(toDollars(100, 0), 0);
   // Lo escrito en dólares sigue la tasa; lo escrito en colones no cambia.
-  assert.deepEqual(withDollars([{ amt: 1, usd: 100 }, { amt: 5000, usd: null }], 'amt', 450), [{ amt: 45000, usd: 100 }, { amt: 5000, usd: null }]);
+  assert.deepEqual(priced([{ amt: 1, usd: 100 }, { amt: 4500, usd: null }], 'amt', 450).map(x => x.money), [{ c: 45000, u: 100, set: 'u' }, { c: 4500, u: 10, set: 'c' }]);
+  assert.deepEqual(minus({ c: 10, u: 5 }, { c: 3, u: 1 }, { c: 2, u: 1 }), { c: 5, u: 3 });
+  assert.deepEqual(total([], x => x), { c: 0, u: 0 });
+});
+
+test('todos los módulos llevan versión', () => {
+  const listed = readFileSync('index.html', 'utf8').match(/MODULES = \[(.*?)\]/)[1].match(/\w+/g);
+  assert.deepEqual(listed, readdirSync('js').map(f => f.replace('.js', '')).sort());
+});
+
+test('cambio por fecha', () => {
+  const days = { '2026-12-27': 442, '2026-12-30': 450 };
+  assert.equal(rateOn(days, '2026-12-28', 460), 442);
+  assert.equal(rateOn(days, '2026-12-30', 460), 450);
+  assert.equal(rateOn(days, '2026-12-01', 460), 460);
+  assert.equal(rateOn(undefined, '2026-12-01', 460), 460);
+  // El cambio guardado manda sobre el actual.
+  assert.deepEqual(txMoney({ a: 10, cur: 'USD', fx: 400 }, 460), { c: 4000, u: 10, set: 'u' });
+  assert.deepEqual(txMoney({ a: 4000, cur: 'CRC', fx: 400 }, 460), { c: 4000, u: 10, set: 'c' });
+  assert.deepEqual(txMoney({ a: 4600, cur: 'CRC' }, 460), { c: 4600, u: 10, set: 'c' });
+});
+
+test('montos escritos a mano', () => {
+  const cases = { '1500': 1500, '1,500': 1500, '1.500': 1500, '1 209\u00a0174': 1209174, '12,50': 12.5, '12.5': 12.5, '1.234,56': 1234.56, '1,234.56': 1234.56, '442': 442, '-1000': -1000, '-0.50': -0.5, '': 0, 'abc': 0, '.5': 0.5 };
+  for (const [text, value] of Object.entries(cases)) assert.equal(amount(text), value, text);
+  assert.equal(grouped(1209174.4), '1\u00a0209\u00a0174');
+  assert.equal(amount(grouped(-49900)), -49900);
 });

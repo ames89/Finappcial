@@ -83,6 +83,13 @@ export function openStore(uid) {
   return {
     set: (path, data) => setDoc(ref(path), data),
     update: (path, data) => updateDoc(ref(path), data),
+    async updateMany(paths, data) {
+      for (let i = 0; i < paths.length; i += 400) {
+        const batch = writeBatch(db);
+        paths.slice(i, i + 400).forEach(p => batch.update(ref(p), data));
+        await batch.commit();
+      }
+    },
     remove: path => deleteDoc(ref(path)),
     add: (name, data) => addDoc(col(name), data),
     watchDoc: (path, fn, fail) => onSnapshot(ref(path), s => fn(s.data(), !s.metadata.fromCache), fail),
