@@ -2,6 +2,7 @@ import {
   configured, onUser, askAccess, hasAccess, logout, googleGet, openStore, GoogleError, GMAIL, SHEETS,
 } from './firebase.js';
 import { toDollars, toColones, rateOn, txMoney, priced, total, plus, minus, times } from './money.js';
+import { donut, pace, daily, monthly, enableCharts } from './charts.js';
 import { MONTHS, ymd, today, amount, grouped, esc, colones, rate, dollars } from './format.js';
 import { classify, paysBill, ruleKey } from './classify.js';
 import { readNotices } from './gmail.js';
@@ -172,18 +173,26 @@ function renderReport(cats, list) {
     return { m, variable, fixed, all: plus(variable, fixed), income: incomeOf(m) };
   };
   const all = months.map(totals), me = totals(month), left = minus(income, me.all);
-  const max = Math.max(...all.map(t => Math.max(t.income.c, t.all.c)));
 
   const merchants = {};
   for (const t of list.filter(isVariable)) merchants[t.m] = plus(merchants[t.m] || { c: 0, u: 0 }, spentIn(t));
   const top = Object.entries(merchants).filter(([, v]) => v.c > 0).sort((a, b) => b[1].c - a[1].c).slice(0, 7);
 
+  // Cada categoría conserva su color aunque cambie el mes; "Otros" siempre es gris.
+  const colored = cfg.cats.filter(c => c.id !== 'otros').slice(0, 8).map(c => c.id);
+  const parts = cats.map(c => ({ name: c.name, slot: colored.indexOf(c.id) + 1, value: total(list.filter(t => t.cat === c.id), spentIn) }));
+  const [year, mon] = month.split('-').map(Number), length = new Date(year, mon, 0).getDate(), name = MONTHS[mon - 1];
+  const elapsed = month < now ? length : month === now ? new Date().getDate() : 0;
+  const days = Array.from({ length: elapsed }, (_, i) => total(list.filter(t => isVariable(t) && +t.d.slice(8) === i + 1), spentIn));
+  const charts = elapsed ? donut('En qué se fue', parts) + pace('Tu ritmo del mes', days, length, total(cats, c => c.money), name) + daily('Gasto por día', days, length, name) : '';
+
   put('s-reportes', `<h2>${left.c < 0 ? `En ${monthName(month)} gastaste ${colones(-left.c)} más de lo que ganaste` : `En ${monthName(month)} ${month === now ? 'llevas' : 'quedaron'} ${colones(left.c)} sin gastar`}</h2>
     <p>Son ${dollars(Math.abs(left.u))}.</p>
     <p class="muted">Con un ingreso de ${inline(income)}. Cuenta los pagos fijos ya marcados y los gastos variables.</p>
     ${barRow('Pagos fijos hechos', both(me.fixed), me.fixed.c / income.c * 100)}${barRow('Gastos variables', both(me.variable), me.variable.c / income.c * 100)}
+    ${charts}
     <h2>Donde más gastaste</h2>${top.map(([n, v]) => barRow(esc(n), both(v), v.c / top[0][1].c * 100)).join('') || '<p>Todavía no hay gastos en este mes.</p>'}
-    <h2>Gasto total por mes</h2>${all.map(t => barRow(monthName(t.m), both(t.all), t.all.c / max * 100, t.all.c > t.income.c)).join('')}
+    ${monthly('Mes a mes', all.map(t => ({ ...t, name: monthName(t.m), label: MONTHS[+t.m.slice(5) - 1].slice(0, 3) })))}
     <p><button id="copy">Copiar los gastos del mes para una hoja</button> <span id="copyStatus" class="muted" role="status"></span></p>`);
 
   // El apóstrofo evita que la hoja interprete el texto como una fórmula.
@@ -247,7 +256,7 @@ async function updateFromBanks() {
   $('ratesBanks').disabled = true;
   setText('ratesStatus', 'Consultando a los bancos…');
   try {
-    const found = await readBanks();
+    const { found, failed } = await readBanks();
     let banks = withRates(found, 'banco');
     // Para los que no respondieron, la hoja sirve de respaldo. La del Banco Nacional se llena a mano, así que no cuenta.
     let sheet = {};
@@ -262,7 +271,11 @@ async function updateFromBanks() {
     setText('ratesStatus', [
       direct.length && `Directo del banco: ${names(direct)}.`,
       viaSheet.length && `De tu hoja: ${names(viaSheet)}.`,
-      missing.length && `No se pudo leer desde la app: ${names(missing)}.`,
+      ...missing.map(b => `${b.name}: ${{
+        bloqueado: 'el banco no permite que otras páginas lean su tasa',
+        formato: 'respondió, pero sin una tasa que la app reconozca',
+        'sin respuesta': 'no respondió',
+      }[failed[b.id]]}. ${b.id === 'bn' ? 'Actualízala con los pasos de abajo.' : 'Escríbela en la tabla.'}`),
     ].filter(Boolean).join(' '));
   } catch (e) {
     console.error(e);
@@ -388,16 +401,17 @@ function onEdit({ target: t }) {
   job?.catch(saveFailed);
 }
 
-async function pasteRates(e) {
-  const json = e.target.value.match(/\{[\s\S]*\}/)?.[0];
-  if (!json || !fx) return;
+async function pasteRates(text, typing) {
+  const json = text.match(/\{[\s\S]*\}/)?.[0];
+  if (!fx) return;
+  if (!json) { if (!typing) setText('bnStatus', 'Lo copiado no es la tasa. Abre la página, copia todo el texto y prueba de nuevo.'); return; }
   let bn;
-  try { bn = parseBancoNacional(json); } catch { return; } // todavía incompleto
-  if (!bn) { setText('ratesStatus', 'No encontré tasas válidas en ese texto.'); return; }
+  try { bn = parseBancoNacional(json); } catch { if (typing) return; } // todavía incompleto
+  if (!bn) { setText('bnStatus', 'No encontré tasas válidas en ese texto.'); return; }
   try {
     await saveBanks(withRates({ bn }, 'mano'));
-    e.target.value = '';
-    setText('ratesStatus', 'Tasa del Banco Nacional actualizada.');
+    $('ratesPaste').value = '';
+    setText('bnStatus', `Listo: compra ${rate(bn.buy)}, venta ${rate(bn.sell)}.`);
   } catch (err) { saveFailed(err); }
 }
 
@@ -484,6 +498,7 @@ function openData(user) {
   store.watchAll('tx', on('tx', l => { txs = new Map(l); }), fail, ymd(yearAgo));
 }
 
+enableCharts($('s-reportes'));
 document.addEventListener('input', linkMoney);
 document.addEventListener('change', onEdit);
 // Al tocar un monto se selecciona completo, para reemplazarlo sin borrar. "Listo" en el teclado lo guarda.
@@ -511,7 +526,15 @@ $('fxMode').addEventListener('change', calculate);
 $('fxNeed').onclick = () => { $('fxMode').value = 'sell'; fxSide = 'crc'; $('fxCrc').value = Math.round(monthNeed); $('fxUsd').value = ''; calculate(); };
 $('ratesBanks').onclick = () => updateFromBanks().then(keepRates);
 $('ratesSheet').onclick = () => { localStorage.useSheet = '1'; updateFromSheet().then(keepRates); };
-$('ratesPaste').addEventListener('input', pasteRates);
+$('ratesPaste').addEventListener('input', e => pasteRates(e.target.value, true));
+$('bnPaste').onclick = async () => {
+  try {
+    await pasteRates(await navigator.clipboard.readText());
+  } catch {
+    setText('bnStatus', 'El navegador no dejó pegar con el botón. Pega el texto en el campo.');
+    $('ratesPaste').focus();
+  }
+};
 $('prev').onclick = () => moveMonth(-1);
 $('next').onclick = () => moveMonth(1);
 $('sync').onclick = sync;

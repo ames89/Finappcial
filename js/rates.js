@@ -37,22 +37,33 @@ const htmlText = html => {
 };
 
 const SOURCES = {
-  bac: async () => parseBac(await request('https://www.sucursalelectronica.com/exchangerate/showXmlExchangeRate.do')),
-  dav: async () => parseDavibank(htmlText(await request('https://www.davibank.cr'))),
-  bn: async () => parseBancoNacional(await request('https://www.bncr.fi.cr/_hcms/api/tipo-cambio')),
+  bac: ['https://www.sucursalelectronica.com/exchangerate/showXmlExchangeRate.do', parseBac],
+  dav: ['https://www.davibank.cr', html => parseDavibank(htmlText(html))],
+  bn: ['https://www.bncr.fi.cr/_hcms/api/tipo-cambio', parseBancoNacional],
 };
 
-// Devuelve { bac: { buy, sell } | null, ... }. Un banco que falla no afecta a los demás.
+// ¿El banco contesta aunque el navegador no deje leer la respuesta? Sirve para explicar la falla.
+async function answers(url) {
+  try {
+    await fetch(url, { mode: 'no-cors', credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    return true;
+  } catch { return false; }
+}
+
+// Devuelve { found: { bac: { buy, sell } | null, ... }, failed: { bn: 'bloqueado' | 'formato' | 'sin respuesta' } }.
+// Un banco que falla no afecta a los demás.
 export async function readBanks() {
-  const entries = await Promise.all(Object.entries(SOURCES).map(async ([id, read]) => {
+  const found = {}, failed = {};
+  await Promise.all(Object.entries(SOURCES).map(async ([id, [url, parse]]) => {
+    let text;
+    found[id] = null;
     try {
-      return [id, await read()];
-    } catch (e) {
-      console.warn(`Tasa de ${id}:`, e);
-      return [id, null];
-    }
+      text = await request(url);
+      found[id] = parse(text);
+    } catch (e) { console.warn(`Tasa de ${id}:`, e); }
+    if (!found[id]) failed[id] = text !== undefined ? 'formato' : await answers(url) ? 'bloqueado' : 'sin respuesta';
   }));
-  return Object.fromEntries(entries);
+  return { found, failed };
 }
 
 // Filas de la hoja: [banco, compra, venta].

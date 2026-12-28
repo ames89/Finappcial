@@ -5,6 +5,7 @@ import { parseNotice, decodePart } from '../js/gmail.js';
 import { classify, paysBill } from '../js/classify.js';
 import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
 import { priced, toDollars, toColones, rateOn, txMoney, minus, total } from '../js/money.js';
+import { ticks, compact, foldParts, donut, pace, daily, monthly } from '../js/charts.js';
 import { amount, grouped } from '../js/format.js';
 
 const card = (type, amount, date = 'Dic 23, 2026, 10:43') =>
@@ -83,4 +84,20 @@ test('montos escritos a mano', () => {
   for (const [text, value] of Object.entries(cases)) assert.equal(amount(text), value, text);
   assert.equal(grouped(1209174.4), '1\u00a0209\u00a0174');
   assert.equal(amount(grouped(-49900)), -49900);
+});
+
+test('gráficos', () => {
+  assert.deepEqual(ticks(710000), [0, 200000, 400000, 600000, 800000]);
+  assert.deepEqual(ticks(100), [0, 25, 50, 75, 100]);
+  assert.equal(compact(1500000), '1,5 M');
+  assert.equal(compact(200000), '200 mil');
+  const m = c => ({ c, u: c / 450 }), part = (name, slot, c) => ({ name, slot, value: m(c) });
+  const parts = foldParts([1, 2, 3, 4, 5, 6, 7, 8].map(i => part(`c${i}`, i, i * 100)).concat(part('Otros', 0, 50), part('nada', 0, -20)));
+  assert.deepEqual(parts.map(p => p.name), ['c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'Otros']);
+  assert.equal(parts.at(-1).value.c, 350);
+  assert.equal(donut('x', []), '');
+  assert.equal(daily('x', [m(0)], 31, 'enero'), '');
+  const month = { label: 'ene', name: 'enero', fixed: m(0), variable: m(-5), all: m(-5), income: m(1000) };
+  const html = [donut('x', [part('<b>', 1, 5)]), pace('x', [m(0)], 31, m(0), 'enero'), pace('x', [m(5), m(-9)], 28, m(100), 'febrero'), daily('x', [m(5), m(-3)], 31, 'enero'), monthly('x', [month])].join('');
+  assert.doesNotMatch(html, /NaN|undefined|Infinity|<b>/);
 });
