@@ -14,7 +14,7 @@
 <body>
 <header><div class="wrap">
   <div class="row">
-    <h1>Mis finanzas</h1>
+    <div><h1>Mis finanzas</h1><p id="mini"></p></div>
     <div class="row tight" id="monthPicker" hidden>
       <button id="prev" aria-label="Mes anterior">‹</button><span id="month" class="num"></span><button id="next" aria-label="Mes siguiente">›</button>
     </div>
@@ -28,7 +28,7 @@
   </div>
 
   <div id="summary" hidden>
-    <p id="label" style="margin-top:20px"></p>
+    <p id="label"></p>
     <div class="big" id="big"></div>
     <p id="detail"></p>
     <div class="track"><i id="progress" style="width:0"></i></div>
@@ -37,23 +37,32 @@
 </div></header>
 <input id="file" type="file" accept=".json,application/json" hidden>
 
+<p id="toast" role="alert" hidden></p>
+
 <div id="app" hidden>
-<nav><div class="wrap"><a href="#hoy">Hoy</a><a href="#gastos">Gastos</a><a href="#fijos">Fijos</a><a href="#cambio">Cambio</a><a href="#reportes">Reportes</a><a href="#plan">Plan</a></div></nav>
+<nav aria-label="Secciones"><div class="wrap">
+  <a href="#hoy"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5h-5v5H5a1 1 0 0 1-1-1z"/></svg>Hoy</a>
+  <a href="#gastos"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2zM9 8.5h6M9 12.5h6"/></svg>Gastos</a>
+  <a href="#fijos"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5.5" width="16" height="14.5" rx="2"/><path d="M8 3.5v4M16 3.5v4M8.5 13.5l2.5 2.5 4.5-4.5"/></svg>Fijos</a>
+  <a href="#cambio"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8.5h15l-3.5-3.5M20 15.5H5L8.5 19"/></svg>Cambio</a>
+  <a href="#reportes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 20v-7M12 20V4M19 20v-11"/></svg>Reportes</a>
+  <a href="#plan"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5V12l6 6"/></svg>Plan</a>
+</div></nav>
 <main class="wrap">
   <section id="s-hoy"></section>
 
   <section id="s-gastos" hidden>
-    <h2>Agregar un gasto en efectivo</h2>
+    <details id="add"><summary>Agregar un gasto en efectivo</summary>
     <form id="cash" class="grid">
       <label class="full">Descripción<input id="cashName" required maxlength="60"></label>
       <div class="pair full">
-        <label>₡<input id="cashAmount" data-money="crc" required inputmode="decimal" aria-label="Monto en colones"></label>
-        <label>$<input id="cashUsd" data-money="usd" inputmode="decimal" aria-label="Monto en dólares"></label>
+        <label><span>₡</span><input id="cashAmount" data-money="crc" required inputmode="decimal" aria-label="Monto en colones"></label>
+        <label><span>$</span><input id="cashUsd" data-money="usd" inputmode="decimal" aria-label="Monto en dólares"></label>
       </div>
       <label>Fecha<input id="cashDate" type="date"></label>
       <label>Categoría<select id="cashCat"></select></label>
-      <button class="main">Agregar</button>
-    </form>
+      <button class="main">Guardar gasto</button>
+    </form></details>
     <div id="list"></div>
   </section>
 

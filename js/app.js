@@ -2,7 +2,7 @@ import {
   configured, onUser, askAccess, hasAccess, logout, googleGet, openStore, GoogleError, GMAIL, SHEETS,
 } from './firebase.js';
 import { withDollars, toDollars, toColones, rateOn, txColones, txDollars } from './money.js';
-import { MONTHS, ymd, today, num, esc, colones, rate, dollars } from './format.js';
+import { MONTHS, ymd, today, amount, grouped, esc, colones, rate, dollars } from './format.js';
 import { classify, paysBill, ruleKey } from './classify.js';
 import { readNotices } from './gmail.js';
 import { readBanks, readSheet, parseBancoNacional } from './rates.js';
@@ -38,8 +38,8 @@ const bothAmounts = (crc, usd) => `<span class="num both">${colones(crc)}<span c
 
 // Dos campos enlazados: al escribir en uno, el otro se calcula con la tasa del renglón o, si no tiene, la del presupuesto.
 const moneyFields = (id, data, name, crc, usd = toDollars(crc, cfg.fx), fxOwn = '') => `<div class="pair" data-fx="${fxOwn}">
-  <label>₡<input id="${id}" ${data} data-money="crc" inputmode="decimal" aria-label="${name}, en colones" value="${Math.round(crc)}"></label>
-  <label>$<input id="${id}-usd" ${data} data-money="usd" inputmode="decimal" aria-label="${name}, en dólares" value="${+usd.toFixed(2)}"></label></div>`;
+  <label><span>₡</span><input id="${id}" ${data} data-money="crc" inputmode="decimal" enterkeyhint="done" aria-label="${name}, en colones" value="${grouped(crc)}"></label>
+  <label><span>$</span><input id="${id}-usd" ${data} data-money="usd" inputmode="decimal" enterkeyhint="done" aria-label="${name}, en dólares" value="${+usd.toFixed(2)}"></label></div>`;
 const rateNote = () => {
   const bank = fx?.banks.find(b => b.id === cfg.fxBank);
   return `Dólar a ${rate(+cfg.fx)}${bank ? `, compra de ${esc(bank.name)}` : ''}.`;
@@ -66,7 +66,8 @@ function put(id, html) {
 function render() {
   if (!cfg) return;
   const [year, mon] = month.split('-').map(Number);
-  setText('month', monthName(month));
+  setText('month', `${MONTHS[mon - 1].slice(0, 3)} ${year}`);
+  $('month').setAttribute('aria-label', monthName(month));
   const list = monthTxs(month), cats = cfg.cats, active = activeBills(month).sort((a, b) => a.day - b.day);
   const budget = sum(cats, c => c.budget), spent = sum(list.filter(isVariable), inColones), left = budget - spent;
   const due = active.filter(b => !isPaid(b, list, month)), dueTotal = sum(due, b => b.amt);
@@ -76,6 +77,7 @@ function render() {
   const now = new Date(), current = ymd(now).slice(0, 7), daysLeft = new Date(year, mon, 0).getDate() - now.getDate() + 1;
   setText('label', left < 0 ? 'Te pasaste del presupuesto variable por' : month < current ? 'Te sobró del presupuesto variable' : 'Te queda para gastar este mes');
   setText('big', colones(Math.abs(left)));
+  setText('mini', `${left < 0 ? 'Te pasaste por' : month < today().slice(0, 7) ? 'Te sobró' : 'Te queda'} ${colones(Math.abs(left))}`);
   $('big').classList.toggle('over', left < 0);
   setText('detail', month === current
     ? (left > 0 ? `Son ${colones(left / daysLeft)} por día durante ${daysLeft} ${daysLeft === 1 ? 'día' : 'días'}. ` : '') + `Llevas ${colones(spent)} de ${colones(budget)}.`
@@ -115,10 +117,10 @@ function renderExpenses(cats, list, active, mon) {
     const heading = t.d === day ? '' : `<p class="muted day">${+t.d.slice(8)} de ${MONTHS[mon - 1]}</p>`;
     day = t.d;
     const own = t.fx || cfg.fx;
-    return `${heading}<div class="item tx"><div class="money"><span><b>${esc(t.m)}</b><br><span class="muted">Cambio: ${rate(own)}</span></span>
-      ${moneyFields(`m-${id}`, `data-amount="${id}"`, esc(t.m), inColones(t), txDollars(t, cfg.fx), own)}</div>
-      <select id="c-${id}" data-tx="${id}" aria-label="Categoría de ${esc(t.m)}">${options([...cats, ...EXTRA], value)}<optgroup label="Pagos fijos">${options(billOptions, value)}</optgroup></select>
-      ${t.src === 'manual' ? `<button data-delete="${id}">Borrar</button>` : ''}</div>`;
+    return `${heading}<div class="item tx"><div class="head"><span><b>${esc(t.m)}</b><br><span class="muted">Cambio: ${rate(own)}</span></span>
+      <select id="c-${id}" data-tx="${id}" aria-label="Categoría de ${esc(t.m)}">${options([...cats, ...EXTRA], value)}<optgroup label="Pagos fijos">${options(billOptions, value)}</optgroup></select></div>
+      ${moneyFields(`m-${id}`, `data-amount="${id}"`, esc(t.m), inColones(t), txDollars(t, cfg.fx), own)}
+      ${t.src === 'manual' ? `<button class="plain" data-delete="${id}">Borrar</button>` : ''}</div>`;
   }).join(''));
 }
 
@@ -196,7 +198,7 @@ function calculate() {
   if (!banks.length) return;
   const selling = $('fxMode').value === 'sell', key = selling ? 'buy' : 'sell', usd = fxSide === 'usd';
   const ranked = [...banks].sort((a, b) => (selling ? b.buy - a.buy : a.sell - b.sell)), best = ranked[0];
-  const from = $(usd ? 'fxUsd' : 'fxCrc'), to = $(usd ? 'fxCrc' : 'fxUsd'), v = num(from.value);
+  const from = $(usd ? 'fxUsd' : 'fxCrc'), to = $(usd ? 'fxCrc' : 'fxUsd'), v = amount(from.value);
   const convert = b => (usd ? v * b[key] : v / b[key]), show = usd ? colones : dollars, top = convert(best);
   if (document.activeElement !== to || !v) to.value = v ? (usd ? Math.round(top) : top.toFixed(2)) : '';
 
@@ -312,19 +314,25 @@ async function sync() {
 }
 
 /* ---------- Guardar cambios ---------- */
-const saveFailed = e => { console.error(e); setText('status', 'No se pudo guardar. Prueba de nuevo.'); render(); };
+function toast(text) {
+  setText('toast', text);
+  $('toast').hidden = false;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { $('toast').hidden = true; }, 5000);
+}
+const saveFailed = e => { console.error(e); toast('No se pudo guardar. Prueba de nuevo.'); render(); };
 
 function linkMoney({ target: t }) {
   if (!cfg || !t.dataset.money) return;
-  const usd = t.dataset.money === 'usd', other = t.closest('.pair').querySelector(`[data-money=${usd ? 'crc' : 'usd'}]`), v = num(t.value);
-  const inCash = t.closest('#cash'), own = inCash ? fxOn($('cashDate').value || today()) : num(t.closest('.pair').dataset.fx) || cfg.fx;
-  other.value = t.value.trim() === '' ? '' : usd ? toColones(v, own) : toDollars(v, own);
+  const usd = t.dataset.money === 'usd', other = t.closest('.pair').querySelector(`[data-money=${usd ? 'crc' : 'usd'}]`), v = amount(t.value);
+  const inCash = t.closest('#cash'), own = inCash ? fxOn($('cashDate').value || today()) : amount(t.closest('.pair').dataset.fx) || cfg.fx;
+  other.value = t.value.trim() === '' ? '' : usd ? grouped(toColones(v, own)) : toDollars(v, own);
   if (inCash) cashSide = t.dataset.money;
 }
 
 function onEdit({ target: t }) {
   if (!store || !cfg) return;
-  const d = t.dataset, value = num(t.value);
+  const d = t.dataset, value = amount(t.value);
   // Un monto escrito en dólares se guarda así, y sus colones siguen la tasa.
   const usd = d.money === 'usd' ? value : null, crc = usd === null ? value : toColones(usd, cfg.fx);
   let job;
@@ -400,6 +408,8 @@ async function exportFile() {
 function showTab() {
   const hash = location.hash.slice(1), current = TABS.includes(hash) ? hash : 'hoy';
   for (const id of TABS) $(`s-${id}`).hidden = id !== current;
+  document.body.dataset.tab = current;
+  scrollTo(0, 0);
   for (const a of document.querySelectorAll('nav a')) a.toggleAttribute('aria-current', a.hash === `#${current}`);
 }
 
@@ -455,6 +465,9 @@ function openData(user) {
 
 document.addEventListener('input', linkMoney);
 document.addEventListener('change', onEdit);
+// Al tocar un monto se selecciona completo, para reemplazarlo sin borrar. "Listo" en el teclado lo guarda.
+document.addEventListener('focusin', e => { if (e.target.matches('input[inputmode=decimal]')) e.target.select(); });
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('main input') && !e.target.form) e.target.blur(); });
 document.addEventListener('click', e => {
   const t = e.target;
   if (t.dataset.delete) store.remove(`tx/${t.dataset.delete}`).catch(saveFailed);
@@ -463,11 +476,11 @@ document.addEventListener('click', e => {
 });
 $('cash').addEventListener('submit', e => {
   e.preventDefault();
-  const usd = cashSide === 'usd', a = num($(usd ? 'cashUsd' : 'cashAmount').value);
+  const usd = cashSide === 'usd', a = amount($(usd ? 'cashUsd' : 'cashAmount').value);
   if (!a) return;
   const d = $('cashDate').value || today();
   const t = { d, m: $('cashName').value.trim(), a, cur: usd ? 'USD' : 'CRC', fx: fxOn(d), cat: $('cashCat').value, src: 'manual' };
-  store.add('tx', t).then(() => { $('cashName').value = $('cashAmount').value = $('cashUsd').value = $('cashDate').value = ''; }, saveFailed);
+  store.add('tx', t).then(() => { $('cashName').value = $('cashAmount').value = $('cashUsd').value = $('cashDate').value = ''; $('add').open = false; toast('Gasto guardado.'); }, saveFailed);
 });
 $('cashDate').addEventListener('change', () => linkMoney({ target: $(cashSide === 'usd' ? 'cashUsd' : 'cashAmount') }));
 $('fxForm').addEventListener('submit', e => e.preventDefault());

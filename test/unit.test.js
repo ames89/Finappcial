@@ -5,6 +5,7 @@ import { parseNotice, decodePart } from '../js/gmail.js';
 import { classify, paysBill } from '../js/classify.js';
 import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
 import { withDollars, toDollars, toColones, rateOn, txColones, txDollars } from '../js/money.js';
+import { amount, grouped } from '../js/format.js';
 
 const card = (type, amount, date = 'Dic 23, 2026, 10:43') =>
   `Comercio:\n\t TIENDA EJEMPLO \n Ciudad y país: San José, Costa Rica Fecha: ${date} MASTER: ************0000 Autorización: 1 Referencia: 2 Tipo de Transacción: ${type} Monto: ${amount}  ¿Tiene dudas?`;
@@ -73,4 +74,11 @@ test('cambio por fecha', () => {
   assert.equal(txColones({ a: 10, cur: 'USD', fx: 400 }, 460), 4000);
   assert.equal(txDollars({ a: 4000, cur: 'CRC', fx: 400 }, 460), 10);
   assert.equal(txDollars({ a: 4600, cur: 'CRC' }, 460), 10);
+});
+
+test('montos escritos a mano', () => {
+  const cases = { '1500': 1500, '1,500': 1500, '1.500': 1500, '1 209\u00a0174': 1209174, '12,50': 12.5, '12.5': 12.5, '1.234,56': 1234.56, '1,234.56': 1234.56, '442': 442, '-1000': -1000, '-0.50': -0.5, '': 0, 'abc': 0, '.5': 0.5 };
+  for (const [text, value] of Object.entries(cases)) assert.equal(amount(text), value, text);
+  assert.equal(grouped(1209174.4), '1\u00a0209\u00a0174');
+  assert.equal(amount(grouped(-49900)), -49900);
 });
