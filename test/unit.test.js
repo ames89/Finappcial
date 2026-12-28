@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { parseNotice, decodePart } from '../js/gmail.js';
 import { classify, paysBill } from '../js/classify.js';
 import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
-import { withDollars, toDollars, toColones, rateOn, txColones, txDollars } from '../js/money.js';
+import { priced, toDollars, toColones, rateOn, txMoney, minus, total } from '../js/money.js';
 import { amount, grouped } from '../js/format.js';
 
 const card = (type, amount, date = 'Dic 23, 2026, 10:43') =>
@@ -56,7 +56,9 @@ test('colones y dólares', () => {
   assert.equal(toDollars(100000, 442), 226.24);
   assert.equal(toDollars(100, 0), 0);
   // Lo escrito en dólares sigue la tasa; lo escrito en colones no cambia.
-  assert.deepEqual(withDollars([{ amt: 1, usd: 100 }, { amt: 5000, usd: null }], 'amt', 450), [{ amt: 45000, usd: 100 }, { amt: 5000, usd: null }]);
+  assert.deepEqual(priced([{ amt: 1, usd: 100 }, { amt: 4500, usd: null }], 'amt', 450).map(x => x.money), [{ c: 45000, u: 100, set: 'u' }, { c: 4500, u: 10, set: 'c' }]);
+  assert.deepEqual(minus({ c: 10, u: 5 }, { c: 3, u: 1 }, { c: 2, u: 1 }), { c: 5, u: 3 });
+  assert.deepEqual(total([], x => x), { c: 0, u: 0 });
 });
 
 test('todos los módulos llevan versión', () => {
@@ -71,9 +73,9 @@ test('cambio por fecha', () => {
   assert.equal(rateOn(days, '2026-12-01', 460), 460);
   assert.equal(rateOn(undefined, '2026-12-01', 460), 460);
   // El cambio guardado manda sobre el actual.
-  assert.equal(txColones({ a: 10, cur: 'USD', fx: 400 }, 460), 4000);
-  assert.equal(txDollars({ a: 4000, cur: 'CRC', fx: 400 }, 460), 10);
-  assert.equal(txDollars({ a: 4600, cur: 'CRC' }, 460), 10);
+  assert.deepEqual(txMoney({ a: 10, cur: 'USD', fx: 400 }, 460), { c: 4000, u: 10, set: 'u' });
+  assert.deepEqual(txMoney({ a: 4000, cur: 'CRC', fx: 400 }, 460), { c: 4000, u: 10, set: 'c' });
+  assert.deepEqual(txMoney({ a: 4600, cur: 'CRC' }, 460), { c: 4600, u: 10, set: 'c' });
 });
 
 test('montos escritos a mano', () => {
