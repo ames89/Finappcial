@@ -5,6 +5,7 @@ import { toDollars, toColones, rateOn, txMoney, priced, total, plus, minus, time
 import { donut, pace, daily, monthly, enableCharts } from './charts.js';
 import { MONTHS, ymd, today, amount, grouped, esc, colones, rate, dollars } from './format.js';
 import { classify, paysBill, ruleKey } from './classify.js';
+import { billsIn, appliesIn, changeFrom, endBefore, retarget, definedAmount, withoutRulesFor, withoutBill } from './bills.js';
 import { readNotices } from './gmail.js';
 import { readBanks, readSheet, parseBancoNacional } from './rates.js';
 
@@ -28,7 +29,8 @@ const monthName = m => `${MONTHS[+m.slice(5) - 1]} ${m.slice(0, 4)}`;
 /* ---------- Cálculos ---------- */
 // Los meses pasados conservan su última tasa anotada; el actual y los que vienen usan la vigente.
 const monthFx = m => (m < today().slice(0, 7) ? rateOn(fx?.days, `${m}-31`, cfg.fx) : cfg.fx);
-const activeBills = m => priced(bills, 'amt', monthFx(m)).filter(b => (!b.from || b.from <= m) && (!b.until || b.until >= m));
+const activeBills = m => priced(billsIn(bills, m), 'amt', monthFx(m));
+const firstMonth = () => cfg.start.slice(0, 7);
 const incomeOf = m => ({ c: cfg.income * monthFx(m), u: +cfg.income, set: 'u' });
 const monthTxs = m => [...txs].map(([id, t]) => ({ id, ...t })).filter(t => t.d.slice(0, 7) === m).sort((a, b) => b.d.localeCompare(a.d));
 const paymentsOf = (bill, list) => list.filter(t => t.a > 0 && t.cat === 'fijo' && (t.bill ? t.bill === bill.id : paysBill(bill, t)));
@@ -104,6 +106,7 @@ function render() {
   renderRates();
   renderReport(cats, list);
   renderPlan(cats, billsTotal, budget, own);
+  renderRules(cats);
 }
 
 function renderToday(cats, list, due, dueTotal) {
@@ -132,20 +135,27 @@ function renderExpenses(cats, list, active, mon) {
     return `${heading}<div class="item tx"><div class="head"><span><b>${esc(t.m)}</b><br><span class="muted">Cambio: ${rate(own)}</span></span>
       <select id="c-${id}" data-tx="${id}" aria-label="Categoría de ${esc(t.m)}">${options([...cats, ...EXTRA], value)}<optgroup label="Pagos fijos">${options(billOptions, value)}</optgroup></select></div>
       ${moneyFields(`m-${id}`, `data-amount="${id}"`, esc(t.m), spentIn(t), own)}
-      ${t.src === 'manual' ? `<button class="plain" data-delete="${id}">Borrar</button>` : ''}</div>`;
+      <div class="actions">${t.cat !== 'fijo' && t.a > 0 ? `<button class="plain" data-repeat="${id}">Repetir cada mes</button>` : ''}
+      ${t.src === 'manual' ? `<button class="plain bad" data-delete="${id}">Borrar</button>` : ''}</div></div>`;
   }).join(''));
 }
 
+const span = b => [b.from && `desde ${monthName(b.from)}`, b.until && `hasta ${monthName(b.until)}`].filter(Boolean).join(' ');
+
 function renderBills(active, list, all, dueTotal, own) {
-  const done = minus(all, dueTotal);
+  const done = minus(all, dueTotal), others = bills.filter(b => !appliesIn(b, month)).sort((a, b) => a.name.localeCompare(b.name));
   put('s-fijos', `<h2>${colones(done.c)} pagados de ${colones(all.c)}</h2>
     <p>${dollars(done.u)} de ${dollars(all.u)}</p>
-    <p class="muted">Se marcan solos los que llegan por correo. Marca a mano los demás. ${rateNote()} ${BOLD_NOTE}</p>` + active.map(b => {
+    <p class="muted">Se marcan solos los que llegan por correo. Marca a mano los demás. ${rateNote()} ${BOLD_NOTE}</p>
+    <p class="muted">Si cambias un monto, vale desde ${monthName(month)} en adelante.</p>
+    <button class="main wide" id="newBill">+ Agregar un pago fijo</button>` + active.map(b => {
     const id = esc(b.id), real = realAmount(b, list), differs = real?.c && Math.abs(real.c - b.money.c) > b.money.c * 0.05;
     return `<div class="item money"><label class="check"><input type="checkbox" id="p-${id}" data-paid="${id}"${isPaid(b, list, month) ? ' checked' : ''}>
-      <span><b>${esc(b.name)}</b><br><span class="muted">día ${+b.day}${b.until ? `, hasta ${MONTHS[+b.until.slice(5) - 1]}` : ''}${differs ? `, real ${inline(real)}` : ''}</span></span></label>
-      ${moneyFields(`a-${id}`, `data-bill="${id}"`, esc(b.name), b.money, own)}</div>`;
-  }).join(''));
+      <span><b>${esc(b.name)}</b><br><span class="muted">día ${+b.day}${b.until ? `, hasta ${monthName(b.until)}` : ''}${differs ? `, real ${inline(real)}` : ''}</span></span></label>
+      ${moneyFields(`a-${id}`, `data-bill="${id}"`, esc(b.name), b.money, own)}
+      <button class="plain" id="e-${id}" data-edit="${id}" aria-label="Editar ${esc(b.name)}">Editar</button></div>`;
+  }).join('') + (others.length ? `<h2>No aplican este mes</h2>${others.map(b => `<div class="item line"><span><b>${esc(b.name)}</b><br><span class="muted">${span(b)}</span></span>
+    <button class="plain" id="e-${esc(b.id)}" data-edit="${esc(b.id)}" aria-label="Editar ${esc(b.name)}">Editar</button></div>`).join('')}` : ''));
 }
 
 function renderPlan(cats, billsTotal, budget, own) {
@@ -162,6 +172,14 @@ function renderPlan(cats, billsTotal, budget, own) {
     <div class="grid"><label class="full">Tipo de cambio actual${bank ? ` (${esc(bank.name)})` : ''}<input id="fxRate" data-cfg="fx" inputmode="decimal" value="${+cfg.fx}"></label></div>
     <h2>Presupuesto variable</h2><p class="muted">${rateNote()} ${BOLD_NOTE}</p>${cats.map(c => field('cat', c)).join('')}
     <h2>Ahorro y pagos anuales</h2>${prov.map(p => field('prov', p)).join('')}`);
+}
+
+function renderRules(cats) {
+  const nameOf = v => (v.startsWith('fijo:') ? `Pago fijo: ${bills.find(b => b.id === v.slice(5))?.name || 'ya no existe'}` : [...cats, ...EXTRA].find(c => c.id === v)?.name || v);
+  const list = Object.entries(rules).sort(([a], [b]) => a.localeCompare(b));
+  put('rules', `<h2>Lo que aprendió la app</h2>
+    <p class="muted">Cuando cambias la categoría de una compra con tarjeta, la app la recuerda para ese comercio. Si borras una regla, los gastos ya guardados no cambian.</p>`
+    + (list.map(([k, v], i) => `<div class="item line"><span><b>${esc(k)}</b><br><span class="muted">${esc(nameOf(v))}</span></span><button class="plain bad" id="rule-${i}" data-forget="${esc(k)}" aria-label="Borrar la regla de ${esc(k)}">Borrar</button></div>`).join('') || '<p>Todavía no hay reglas.</p>'));
 }
 
 function renderReport(cats, list) {
@@ -334,7 +352,7 @@ async function sync() {
       get: googleGet,
       since: ymd(from),
       known: id => txs.has(id),
-      onTx: (id, t) => store.set(`tx/${id}`, { ...t, cat: classify(t, bills, rules), fx: fxOn(t.d) }),
+      onTx: (id, t) => store.set(`tx/${id}`, { ...t, ...classify(t, billsIn(bills, t.d.slice(0, 7)), rules), fx: fxOn(t.d) }),
       onProgress: n => setText('status', `Leyendo correos: ${n} listos`),
     });
     await store.update('config/main', { lastSync: today() });
@@ -381,12 +399,17 @@ function onEdit({ target: t }) {
     const x = txs.get(d.tx), bill = t.value.startsWith('fijo:') ? t.value.slice(5) : null;
     job = store.update(`tx/${d.tx}`, { cat: bill ? 'fijo' : t.value, bill });
     // La app aprende la categoría de cada comercio para los próximos gastos.
-    if (x.src === 'tarjeta' && !bill && ready.has('rules')) {
-      const map = { ...rules, [ruleKey(x.m)]: t.value };
-      job = job.then(() => store.set('rules/main', { map }));
+    const known = bill && bills.some(b => b.id === bill && paysBill(b, x));
+    if (x.src === 'tarjeta' && !known && ready.has('rules')) {
+      const map = { ...rules, [ruleKey(x.m)]: t.value }, label = t.selectedOptions[0].textContent;
+      job = job.then(() => store.set('rules/main', { map })).then(() => toast(`Los próximos de ${x.m} irán en ${label}.`));
     }
   } else if (d.paid) job = store.set(`paid/${month}`, { ...(paid[month] || {}), [d.paid]: t.checked });
-  else if (d.bill) job = store.update(`bills/${d.bill}`, { amt: crc, usd });
+  else if (d.bill) {
+    const now = billsIn(bills, month).find(b => b.id === d.bill), values = { amt: crc, usd: usd || null };
+    values.near = retarget(now.near, definedAmount(now), definedAmount(values));
+    job = store.update(`bills/${d.bill}`, changeFrom(bills.find(b => b.id === d.bill), month, values, firstMonth()));
+  }
   else if (d.cat) job = store.update('config/main', { cats: cfg.cats.map(c => (c.id === d.cat ? { ...c, budget: crc, usd } : c)) });
   else if (d.prov) job = store.update('config/main', { prov: cfg.prov.map(p => (p.id === d.prov ? { ...p, amt: crc, usd } : p)) });
   else if ('income' in d && value > 0) job = store.update('config/main', { income: usd ?? toDollars(value, own) });
@@ -399,6 +422,92 @@ function onEdit({ target: t }) {
     job = store.update('config/main', bank ? { fxBank: bank.id, fx: bank.buy } : { fxBank: null });
   }
   job?.catch(saveFailed);
+}
+
+/* ---------- Formulario de pagos fijos ---------- */
+let form = null; // { bill, tx } de lo que se está editando
+const nearLabel = n => `Transferencias de ${n.cur === 'USD' ? dollars(n.amt) : colones(n.amt)}`;
+const formAmount = () => {
+  const usd = $('billUsd').classList.contains('set'), v = amount($(usd ? 'billUsd' : 'billCrc').value), own = monthFx(month);
+  return usd ? { amt: toColones(v, own), usd: v } : { amt: v, usd: null };
+};
+
+function openBill({ bill = null, tx = null } = {}) {
+  const now = bill && (billsIn(bills, month).find(b => b.id === bill.id) || bill), own = monthFx(month);
+  const base = now || (tx ? { name: tx.m, day: +tx.d.slice(8), from: tx.d.slice(0, 7), match: tx.src === 'tarjeta' ? tx.m : '', ...(tx.cur === 'USD' ? { amt: toColones(tx.a, own), usd: tx.a } : { amt: tx.a }) } : { from: month });
+  const money = base.amt ? priced([base], 'amt', own)[0].money : null, main = definedAmount(base);
+  form = { bill, tx };
+  setText('billTitle', bill ? 'Editar pago fijo' : 'Nuevo pago fijo');
+  setText('billNote', bill ? `El monto y la forma de reconocerlo cambian desde ${monthName(month)}. Los meses anteriores quedan igual.` : '');
+  $('billName').value = base.name || '';
+  $('billPair').dataset.fx = own;
+  $('billCrc').value = money ? grouped(money.c) : '';
+  $('billUsd').value = money ? +money.u.toFixed(2) : '';
+  $('billCrc').classList.toggle('set', money?.set !== 'u');
+  $('billUsd').classList.toggle('set', money?.set === 'u');
+  $('billDay').value = base.day || '';
+  $('billFrom').value = base.from || '';
+  $('billUntil').value = base.until || '';
+  $('billMatch').value = base.match || '';
+  // Los otros montos con que ya se reconoce van aparte; el principal sigue al campo de arriba.
+  const near = base.near || [], isMain = n => n.cur === main.cur && n.amt === main.amt;
+  $('billByAmount').checked = near.some(isMain) || tx?.src === 'sinpe';
+  $('billNear').innerHTML = near.map((n, i) => (isMain(n) ? '' : `<label class="check"><input type="checkbox" data-near="${i}" checked><span>${nearLabel(n)}</span></label>`)).join('');
+  Object.assign(form, { near, match: bill ? base.match : null });
+  $('billRemove').hidden = !bill || bill.until < month; // si ya terminó, no hay nada que quitar
+  setText('billError', '');
+  $('billDialog').showModal();
+}
+
+async function saveBill() {
+  const name = $('billName').value.trim(), money = formAmount(), day = Math.round(amount($('billDay').value));
+  const from = $('billFrom').value || null, until = $('billUntil').value || null, bad = m => m && !/^\d{4}-(0[1-9]|1[0-2])$/.test(m);
+  const error = !name ? 'Escribe un nombre.' : !(money.amt > 0) ? 'Escribe un monto.' : !(day >= 1 && day <= 31) ? 'El día va de 1 a 31.'
+    : bad(from) || bad(until) ? 'Escribe los meses como 2027-01.' : from && until && until < from ? 'El último mes va antes del primero.' : '';
+  if (error) { setText('billError', error); return; }
+  const { bill, tx } = form, match = $('billMatch').value.trim().toUpperCase() || null;
+  const near = [...document.querySelectorAll('[data-near]:checked')].map(i => form.near[+i.dataset.near]);
+  if ($('billByAmount').checked) near.push(definedAmount(money));
+  const values = { ...money, near, match }, shared = { name, day, from, until };
+  $('billSave').disabled = true;
+  try {
+    // Antes de guardar: qué gastos estaban clasificados solos, para no tocar los que elegiste a mano.
+    const since = from > month ? from : month, was = t => classify(t, billsIn(bills, t.d.slice(0, 7)), {}).cat;
+    const automatic = [...txs].filter(([id, t]) => id !== tx?.id && t.d.slice(0, 7) >= since && (!until || t.d.slice(0, 7) <= until) && t.a > 0
+      && t.src !== 'manual' && t.cat !== 'fijo' && !rules[ruleKey(t.m)] && t.cat === was(t) && paysBill(values, t)).map(([id]) => `tx/${id}`);
+    let id = bill?.id;
+    if (bill) await store.update(`bills/${id}`, { ...shared, ...changeFrom({ ...bill, from }, month, values, firstMonth()) });
+    else id = (await store.add('bills', { ...shared, ...values })).id;
+    if (tx) await store.update(`tx/${tx.id}`, { cat: 'fijo', bill: id });
+    if (automatic.length) await store.updateMany(automatic, { cat: 'fijo', bill: id });
+    if (match && match !== form.match) {
+      const map = withoutRulesFor(rules, match);
+      if (Object.keys(map).length < Object.keys(rules).length) await store.set('rules/main', { map });
+    }
+    $('billDialog').close();
+    const n = automatic.length;
+    toast(`Guardado${n ? `. ${n} ${n === 1 ? 'gasto se marcó' : 'gastos se marcaron'} como este pago` : ''}.`);
+  } catch (e) {
+    console.error(e);
+    setText('billError', 'No se pudo guardar. Prueba de nuevo.');
+  }
+  $('billSave').disabled = false;
+}
+
+async function removeBill() {
+  const { bill } = form, end = endBefore(bill, month, firstMonth());
+  if (!confirm(end ? `${bill.name} deja de aparecer desde ${monthName(month)}. Los meses anteriores no cambian. ¿Quitarlo?` : `${bill.name} se borra por completo. ¿Quitarlo?`)) return;
+  try {
+    if (end) await store.update(`bills/${bill.id}`, end);
+    else await store.remove(`bills/${bill.id}`);
+    const map = withoutBill(rules, bill.id);
+    if (Object.keys(map).length < Object.keys(rules).length) await store.set('rules/main', { map });
+    $('billDialog').close();
+    toast(`${bill.name} se quitó.`);
+  } catch (e) {
+    console.error(e);
+    setText('billError', 'No se pudo quitar. Prueba de nuevo.');
+  }
 }
 
 async function pasteRates(text, typing) {
@@ -507,6 +616,13 @@ document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.ma
 document.addEventListener('click', e => {
   const t = e.target;
   if (t.dataset.delete) store.remove(`tx/${t.dataset.delete}`).catch(saveFailed);
+  if (t.id === 'newBill') openBill();
+  if (t.dataset.edit) openBill({ bill: bills.find(b => b.id === t.dataset.edit) });
+  if (t.dataset.repeat) openBill({ tx: { id: t.dataset.repeat, ...txs.get(t.dataset.repeat) } });
+  if (t.dataset.forget) {
+    const map = Object.fromEntries(Object.entries(rules).filter(([k]) => k !== t.dataset.forget));
+    store.set('rules/main', { map }).then(() => toast('Regla borrada.'), saveFailed);
+  }
   if ('logout' in t.dataset) logout().finally(() => location.reload());
   if (t.id === 'copy') navigator.clipboard.writeText(csv).then(() => setText('copyStatus', 'Copiado. Pégalo en tu hoja.'), () => setText('copyStatus', 'El navegador no permitió copiar.'));
 });
@@ -518,6 +634,9 @@ $('cash').addEventListener('submit', e => {
   const t = { d, m: $('cashName').value.trim(), a, cur: usd ? 'USD' : 'CRC', fx: fxOn(d), cat: $('cashCat').value, src: 'manual' };
   store.add('tx', t).then(() => { $('cashName').value = $('cashAmount').value = $('cashUsd').value = $('cashDate').value = ''; $('add').open = false; toast('Gasto guardado.'); }, saveFailed);
 });
+$('billForm').addEventListener('submit', e => { e.preventDefault(); saveBill(); });
+$('billRemove').onclick = removeBill;
+$('billCancel').onclick = () => $('billDialog').close();
 $('cashDate').addEventListener('change', () => linkMoney({ target: $(cashSide === 'usd' ? 'cashUsd' : 'cashAmount') }));
 $('fxForm').addEventListener('submit', e => e.preventDefault());
 $('fxUsd').addEventListener('input', () => { fxSide = 'usd'; calculate(); });

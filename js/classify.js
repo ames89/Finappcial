@@ -17,10 +17,14 @@ export const paysBill = (bill, tx) =>
   Boolean(bill.match && tx.m.toUpperCase().includes(bill.match.toUpperCase())) ||
   (tx.src === 'sinpe' && (bill.near || []).some(n => n.cur === tx.cur && Math.abs(tx.a - n.amt) <= n.amt * 0.02));
 
+// bills: los fijos que aplican en el mes del gasto. Devuelve { cat } o { cat: 'fijo', bill }.
 export function classify(tx, bills, rules) {
   const learned = rules[ruleKey(tx.m)];
-  if (learned) return learned;
-  if (bills.some(b => paysBill(b, tx))) return 'fijo';
-  if (tx.src === 'sinpe') return 'sinpe';
-  return CATEGORIES.find(([, re]) => re.test(tx.m))?.[0] || 'otros';
+  if (learned?.startsWith('fijo:')) {
+    const bill = learned.slice(5);
+    if (bills.some(b => b.id === bill)) return { cat: 'fijo', bill };
+  } else if (learned) return { cat: learned };
+  if (bills.some(b => paysBill(b, tx))) return { cat: 'fijo' };
+  if (tx.src === 'sinpe') return { cat: 'sinpe' };
+  return { cat: CATEGORIES.find(([, re]) => re.test(tx.m))?.[0] || 'otros' };
 }
