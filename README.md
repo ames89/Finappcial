@@ -1,6 +1,6 @@
 # Mis finanzas
 
-App personal de presupuesto en colones y dólares. Lee los avisos del BAC en Gmail, clasifica los gastos, lleva los pagos fijos y compara el tipo de cambio de BAC, Banco Nacional y Davibank.
+App personal de presupuesto en colones y dólares. Lee los avisos del BAC en Gmail, clasifica los gastos, lleva los pagos fijos y compara el tipo de cambio de BAC, Banco Nacional y Davibank. Los fijos se crean, editan y quitan desde la app: un cambio de monto vale desde el mes que estás viendo.
 
 Es una página estática (HTML, CSS y JavaScript, sin compilar). Firebase pone el login de Google y la base de datos (Firestore). No tiene servidor: Gmail y los bancos se consultan desde el navegador.
 

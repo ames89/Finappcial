@@ -6,6 +6,7 @@ import { classify, paysBill } from '../js/classify.js';
 import { parseBac, parseDavibank, parseBancoNacional, validRate } from '../js/rates.js';
 import { priced, toDollars, toColones, rateOn, txMoney, minus, total } from '../js/money.js';
 import { ticks, compact, foldParts, donut, pace, daily, monthly } from '../js/charts.js';
+import { billsIn, changeFrom, endBefore, retarget, withoutRulesFor, monthBefore } from '../js/bills.js';
 import { amount, grouped } from '../js/format.js';
 
 const card = (type, amount, date = 'Dic 23, 2026, 10:43') =>
@@ -34,11 +35,14 @@ test('decodifica UTF-8 y latin1', () => {
 test('clasificación', () => {
   const bills = [{ id: 'x', match: 'INTERNET' }, { id: 'y', near: [{ cur: 'USD', amt: 100 }] }];
   const tx = (m, o = {}) => ({ m, a: 1, cur: 'CRC', src: 'tarjeta', ...o });
-  assert.equal(classify(tx('INTERNET SA'), bills, {}), 'fijo');
-  assert.equal(classify(tx('INTERNET SA'), bills, { 'INTERNET SA': 'personal' }), 'personal');
-  assert.equal(classify(tx('POLLO RICO'), bills, {}), 'comida');
-  assert.equal(classify(tx('SINPE Móvil', { src: 'sinpe' }), bills, {}), 'sinpe');
-  assert.equal(classify(tx('ALGO RARO'), bills, {}), 'otros');
+  assert.deepEqual(classify(tx('INTERNET SA'), bills, {}), { cat: 'fijo' });
+  assert.deepEqual(classify(tx('INTERNET SA'), bills, { 'INTERNET SA': 'personal' }), { cat: 'personal' });
+  assert.deepEqual(classify(tx('POLLO RICO'), bills, {}), { cat: 'comida' });
+  assert.deepEqual(classify(tx('POLLO RICO'), bills, { 'POLLO RICO': 'fijo:y' }), { cat: 'fijo', bill: 'y' });
+  // Si ese fijo no aplica este mes, se clasifica como siempre.
+  assert.deepEqual(classify(tx('POLLO RICO'), bills, { 'POLLO RICO': 'fijo:z' }), { cat: 'comida' });
+  assert.deepEqual(classify(tx('SINPE Móvil', { src: 'sinpe' }), bills, {}), { cat: 'sinpe' });
+  assert.deepEqual(classify(tx('ALGO RARO'), bills, {}), { cat: 'otros' });
   assert.ok(paysBill(bills[1], tx('T', { src: 'sinpe', cur: 'USD', a: 101.5 })));
   assert.ok(!paysBill(bills[1], tx('T', { src: 'sinpe', cur: 'USD', a: 103 })));
 });
@@ -100,4 +104,26 @@ test('gráficos', () => {
   const month = { label: 'ene', name: 'enero', fixed: m(0), variable: m(-5), all: m(-5), income: m(1000) };
   const html = [donut('x', [part('<b>', 1, 5)]), pace('x', [m(0)], 31, m(0), 'enero'), pace('x', [m(5), m(-9)], 28, m(100), 'febrero'), daily('x', [m(5), m(-3)], 31, 'enero'), monthly('x', [month])].join('');
   assert.doesNotMatch(html, /NaN|undefined|Infinity|<b>/);
+});
+
+test('fijos por mes', () => {
+  assert.equal(monthBefore('2027-01'), '2026-12');
+  const first = '2026-12', at = (b, m) => billsIn([b], m)[0]?.amt;
+  let b = { id: 'a', amt: 100, near: [{ cur: 'CRC', amt: 100 }] };
+  // En el primer mes no hay historia que conservar.
+  assert.deepEqual(changeFrom(b, '2026-12', { amt: 100 }, first), {});
+  assert.equal(changeFrom(b, '2026-12', { amt: 120 }, first).past, undefined);
+  b = { ...b, ...changeFrom(b, '2027-02', { amt: 200, near: retarget(b.near, { cur: 'CRC', amt: 100 }, { cur: 'CRC', amt: 200 }) }, first) };
+  assert.deepEqual(['2026-12', '2027-01', '2027-02', '2027-09'].map(m => at(b, m)), [100, 100, 200, 200]);
+  assert.equal(billsIn([b], '2027-01')[0].near[0].amt, 100);
+  assert.equal(billsIn([b], '2027-02')[0].near[0].amt, 200);
+  b = { ...b, ...changeFrom(b, '2027-02', { amt: 250 }, first) };
+  assert.equal(b.past.length, 1);
+  b = { ...b, ...changeFrom(b, '2027-01', { amt: 150 }, first) };
+  assert.deepEqual(['2026-12', '2027-01', '2027-02'].map(m => at(b, m)), [100, 150, 250]);
+  assert.deepEqual(endBefore(b, '2027-03', first), { until: '2027-02' });
+  assert.equal(at({ ...b, until: '2027-02' }, '2027-03'), undefined);
+  assert.equal(endBefore({ from: '2027-03' }, '2027-03', first), null);
+  assert.equal(endBefore({}, '2026-12', first), null);
+  assert.deepEqual(withoutRulesFor({ 'DLC*STAR NET': 'x', OTRO: 'y' }, 'star'), { OTRO: 'y' });
 });

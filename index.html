@@ -100,6 +100,7 @@
 
   <section id="s-plan" hidden>
     <div id="plan"></div>
+    <div id="rules"></div>
     <h2>Tus datos</h2>
     <p class="muted">La copia incluye todos tus gastos y montos. Guárdala en un lugar privado.</p>
     <div class="grid">
@@ -110,10 +111,39 @@
   </section>
 </main>
 </div>
+
+<dialog id="billDialog" aria-labelledby="billTitle">
+  <form id="billForm" novalidate>
+    <h2 id="billTitle" tabindex="-1" autofocus></h2>
+    <p id="billNote" class="muted"></p>
+    <div class="grid">
+      <label class="full">Nombre<input id="billName" maxlength="60" autocomplete="off"></label>
+      <div class="pair full" id="billPair">
+        <label><span>₡</span><input id="billCrc" data-money="crc" inputmode="decimal" aria-label="Monto en colones"></label>
+        <label><span>$</span><input id="billUsd" data-money="usd" inputmode="decimal" aria-label="Monto en dólares"></label>
+      </div>
+      <label class="full">Día de pago<input id="billDay" inputmode="numeric" maxlength="2"></label>
+      <label class="full">Primer mes<input id="billFrom" type="month" placeholder="2027-01"></label>
+      <label class="full">Último mes (opcional)<input id="billUntil" type="month" placeholder="2027-12"></label>
+    </div>
+    <h3>Cómo reconocerlo en los correos</h3>
+    <div class="grid">
+      <label class="full">Comercio que contiene (compras con tarjeta)<input id="billMatch" maxlength="60" autocomplete="off" autocapitalize="characters" placeholder="Ejemplo: NETFLIX"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="billByAmount"><span>Transferencias por el monto de arriba</span></label>
+    <div id="billNear"></div>
+    <p id="billError" class="bad" role="alert"></p>
+    <div class="grid">
+      <button class="main" id="billSave">Guardar</button>
+      <button type="button" id="billCancel">Cancelar</button>
+      <button type="button" class="plain bad" id="billRemove">Quitar desde este mes</button>
+    </div>
+  </form>
+</dialog>
 <script>
 // Cada archivo se pide con el commit publicado (?v=...), así una versión nueva nunca sale de la caché.
 (async () => {
-  const MODULES = ['app', 'charts', 'classify', 'config', 'firebase', 'format', 'gmail', 'money', 'rates'];
+  const MODULES = ['app', 'bills', 'charts', 'classify', 'config', 'firebase', 'format', 'gmail', 'money', 'rates'];
   const published = async () => {
     try {
       const text = (await (await fetch('version.txt', { cache: 'no-store', signal: AbortSignal.timeout(5000) })).text()).trim();
@@ -145,7 +175,7 @@
   document.addEventListener('visibilitychange', async () => {
     if (document.hidden) return;
     const latest = await published();
-    const writing = ['cashName', 'cashAmount'].some(id => document.getElementById(id).value);
+    const writing = document.querySelector('dialog[open]') || ['cashName', 'cashAmount'].some(id => document.getElementById(id).value);
     if (latest && latest !== version && !writing) update(latest);
   });
 })();
